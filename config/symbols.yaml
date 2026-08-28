@@ -1,0 +1,7 @@
+symbols:
+  NQ:
+    tick_size: 0.25
+    point_value: 20.0
+  MNQ:
+    tick_size: 0.25
+    point_value: 2.0

@@ -1,0 +1,108 @@
+strategy:
+  enabled: true
+
+symbols:
+  NQ:
+    tick_size: 0.25
+    point_value: 20.0
+  MNQ:
+    tick_size: 0.25
+    point_value: 2.0
+
+timeframes:
+  context: 15m
+  setup: 5m
+  entry: 1m
+
+atr:
+  period: 14
+
+structure:
+  pivot_left: 2
+  pivot_right: 2
+
+liquidity:
+  equal_level_tolerance_ticks: 4
+  equal_level_min_touches: 2
+  equal_level_max_age_bars: 100
+
+sweep:
+  min_penetration_ticks: 1
+  max_rejection_bars: 2
+  require_close_back_inside: true
+
+displacement:
+  body_atr_multiplier: 0.80
+  range_atr_multiplier: 1.10
+  min_body_ratio: 0.65
+  min_close_location: 0.75
+
+fvg:
+  min_gap_ticks: 4
+  min_gap_atr_fraction: 0.05
+  max_gap_atr_fraction: 2.0
+  require_displacement: true
+  max_age_bars: 150
+
+ifvg:
+  invalidation_mode: close
+  required_closes: 1
+  min_bars_before_retest: 1
+  max_bars_to_retest: 50
+  max_retests: 2
+
+mss:
+  require_close: true
+  require_displacement: true
+  max_bars_after_sweep: 20
+
+entry:
+  mode: confirmation
+  require_ltf_confirmation: true
+  ltf: 1m
+  confirmation_timeout_bars: 10
+
+risk:
+  stop_mode: swing
+  stop_buffer_ticks: 4
+  minimum_rr: 2.0
+
+htf:
+  hard_veto_on_opposite_bias: false
+
+scoring:
+  liquidity_sweep: 20
+  displacement: 15
+  mss: 15
+  ifvg_quality: 15
+  htf_alignment: 15
+  session_quality: 10
+  risk_reward: 10
+  alert_threshold: 75
+  high_priority_threshold: 85
+
+sessions:
+  timezone: America/New_York
+  premarket:
+    start: "04:00"
+    end: "09:29"
+  rth:
+    start: "09:30"
+    end: "16:00"
+  primary_alert_window:
+    start: "09:30"
+    end: "11:30"
+  secondary_alert_window:
+    start: "13:30"
+    end: "15:30"
+
+alerts:
+  telegram_enabled: false
+  send_watch: false
+  send_ready: false
+  send_triggered: true
+  send_invalidated: false
+  symbol_cooldown_minutes: 5
+
+backtest:
+  ambiguous_bar_policy: conservative

@@ -1,0 +1,190 @@
+import hashlib
+import json
+from decimal import Decimal
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from app.core.constants import DEFAULT_SYMBOLS
+
+
+class RuntimeSettings(BaseSettings):
+    app_env: str = "development"
+    app_host: str = "0.0.0.0"
+    app_port: int = 8000
+    database_url: str = "sqlite+aiosqlite:///./ifvg.db"
+    market_data_provider: str = "replay"
+    market_data_api_key: str = ""
+    market_data_api_secret: str = ""
+    telegram_enabled: bool = False
+    telegram_bot_token: str = ""
+    telegram_chat_id: str = ""
+    default_symbol: str = "NQ"
+    log_level: str = "INFO"
+    cors_origins: str = "http://localhost:5173"
+
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
+
+
+class TimeframesConfig(BaseModel):
+    context: str = "15m"
+    setup: str = "5m"
+    entry: str = "1m"
+
+
+class StructureConfig(BaseModel):
+    pivot_left: int = 2
+    pivot_right: int = 2
+
+
+class LiquidityConfig(BaseModel):
+    equal_level_tolerance_ticks: int = 4
+    equal_level_min_touches: int = 2
+    equal_level_max_age_bars: int = 100
+
+
+class SweepConfig(BaseModel):
+    min_penetration_ticks: int = 1
+    max_rejection_bars: int = 2
+    require_close_back_inside: bool = True
+
+
+class DisplacementConfig(BaseModel):
+    body_atr_multiplier: float = 0.80
+    range_atr_multiplier: float = 1.10
+    min_body_ratio: float = 0.65
+    min_close_location: float = 0.75
+
+
+class FVGConfig(BaseModel):
+    min_gap_ticks: int = 4
+    min_gap_atr_fraction: float = 0.05
+    max_gap_atr_fraction: float = 2.0
+    require_displacement: bool = True
+    max_age_bars: int = 150
+
+
+class IFVGConfig(BaseModel):
+    invalidation_mode: Literal["wick", "close", "two_closes"] = "close"
+    required_closes: int = 1
+    min_bars_before_retest: int = 1
+    max_bars_to_retest: int = 50
+    max_retests: int = 2
+
+
+class MSSConfig(BaseModel):
+    require_close: bool = True
+    require_displacement: bool = True
+    max_bars_after_sweep: int = 20
+
+
+class EntryConfig(BaseModel):
+    mode: Literal["touch", "midpoint", "confirmation"] = "confirmation"
+    require_ltf_confirmation: bool = True
+    ltf: str = "1m"
+    confirmation_timeout_bars: int = 10
+
+
+class RiskConfig(BaseModel):
+    stop_mode: Literal["swing", "zone"] = "swing"
+    stop_buffer_ticks: int = 4
+    minimum_rr: float = 2.0
+
+
+class HTFConfig(BaseModel):
+    hard_veto_on_opposite_bias: bool = False
+
+
+class ScoringConfig(BaseModel):
+    liquidity_sweep: int = 20
+    displacement: int = 15
+    mss: int = 15
+    ifvg_quality: int = 15
+    htf_alignment: int = 15
+    session_quality: int = 10
+    risk_reward: int = 10
+    alert_threshold: int = 75
+    high_priority_threshold: int = 85
+
+
+class SessionWindowConfig(BaseModel):
+    start: str
+    end: str
+
+
+class SessionsConfig(BaseModel):
+    timezone: str = "America/New_York"
+    premarket: SessionWindowConfig = Field(default_factory=lambda: SessionWindowConfig(start="04:00", end="09:29"))
+    rth: SessionWindowConfig = Field(default_factory=lambda: SessionWindowConfig(start="09:30", end="16:00"))
+    primary_alert_window: SessionWindowConfig = Field(default_factory=lambda: SessionWindowConfig(start="09:30", end="11:30"))
+    secondary_alert_window: SessionWindowConfig = Field(default_factory=lambda: SessionWindowConfig(start="13:30", end="15:30"))
+
+
+class AlertsConfig(BaseModel):
+    telegram_enabled: bool = False
+    send_watch: bool = False
+    send_ready: bool = False
+    send_triggered: bool = True
+    send_invalidated: bool = False
+    symbol_cooldown_minutes: int = 5
+
+
+class BacktestConfig(BaseModel):
+    ambiguous_bar_policy: Literal["conservative", "target_first", "stop_first"] = "conservative"
+
+
+class SymbolConfig(BaseModel):
+    tick_size: Decimal
+    point_value: Decimal
+
+
+class StrategyConfig(BaseModel):
+    enabled: bool = True
+    symbols: list[str] = Field(default_factory=lambda: ["NQ", "MNQ"])
+    symbol_specs: dict[str, SymbolConfig] = Field(
+        default_factory=lambda: {k: SymbolConfig(**v) for k, v in DEFAULT_SYMBOLS.items()}
+    )
+    timeframes: TimeframesConfig = Field(default_factory=TimeframesConfig)
+    atr_period: int = 14
+    structure: StructureConfig = Field(default_factory=StructureConfig)
+    liquidity: LiquidityConfig = Field(default_factory=LiquidityConfig)
+    sweep: SweepConfig = Field(default_factory=SweepConfig)
+    displacement: DisplacementConfig = Field(default_factory=DisplacementConfig)
+    fvg: FVGConfig = Field(default_factory=FVGConfig)
+    ifvg: IFVGConfig = Field(default_factory=IFVGConfig)
+    mss: MSSConfig = Field(default_factory=MSSConfig)
+    entry: EntryConfig = Field(default_factory=EntryConfig)
+    risk: RiskConfig = Field(default_factory=RiskConfig)
+    htf: HTFConfig = Field(default_factory=HTFConfig)
+    scoring: ScoringConfig = Field(default_factory=ScoringConfig)
+    sessions: SessionsConfig = Field(default_factory=SessionsConfig)
+    alerts: AlertsConfig = Field(default_factory=AlertsConfig)
+    backtest: BacktestConfig = Field(default_factory=BacktestConfig)
+
+    def config_hash(self) -> str:
+        payload = json.dumps(self.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+    def symbol(self, name: str) -> SymbolConfig:
+        return self.symbol_specs[name]
+
+
+def load_strategy_config(path: str | Path = "config/strategy.default.yaml") -> StrategyConfig:
+    config_path = Path(path)
+    if not config_path.exists():
+        return StrategyConfig()
+    raw = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+    if "atr" in raw and isinstance(raw["atr"], dict):
+        raw["atr_period"] = raw["atr"].get("period", 14)
+        raw.pop("atr", None)
+    if "symbols" in raw and isinstance(raw["symbols"], dict):
+        raw["symbol_specs"] = raw.pop("symbols")
+        raw["symbols"] = list(raw["symbol_specs"].keys())
+    elif "symbol_specs" not in raw:
+        raw["symbol_specs"] = DEFAULT_SYMBOLS
+    if "strategy" in raw:
+        raw["enabled"] = raw.pop("strategy", {}).get("enabled", True)
+    return StrategyConfig.model_validate(raw)

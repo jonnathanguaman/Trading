@@ -1,0 +1,13 @@
+{
+  "name": "fake_ifvg_no_displacement",
+  "expected": {
+    "maximum_score": 74,
+    "alerts": 0
+  },
+  "steps": [
+    "FVG invalidated",
+    "IFVG retested",
+    "no valid sweep",
+    "no valid displacement"
+  ]
+}

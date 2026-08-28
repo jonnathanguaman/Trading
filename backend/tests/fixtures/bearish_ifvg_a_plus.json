@@ -1,0 +1,20 @@
+{
+  "name": "bearish_ifvg_a_plus",
+  "symbol": "NQ",
+  "expected": {
+    "direction": "SHORT",
+    "minimum_score": 85,
+    "alerts": 1,
+    "outcome": "WIN_TP2"
+  },
+  "steps": [
+    "NQ forms PMH",
+    "price sweeps PMH and closes back below",
+    "bearish displacement",
+    "5m swing low broken",
+    "bullish FVG invalidated",
+    "bearish IFVG retested",
+    "1m bearish MSS confirmation",
+    "TP2 reached"
+  ]
+}
