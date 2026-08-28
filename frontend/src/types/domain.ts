@@ -24,6 +24,33 @@ export interface Setup {
 
 export interface SummaryStats {
   total_setups: number;
+  closed_setups?: number;
   win_rate: number;
+  avg_rr?: number;
+  median_rr?: number;
   expectancy_r: number;
+  profit_factor_r?: number | null;
+  avg_mfe?: number;
+  avg_mae?: number;
+}
+
+export interface Candle {
+  symbol: string;
+  timeframe: string;
+  timestamp: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume?: number | null;
+}
+
+export interface BacktestResult {
+  id: string;
+  symbol: string;
+  dataset_hash: string;
+  config_hash: string;
+  metrics: SummaryStats;
+  setups: Setup[];
+  events: Array<Record<string, unknown>>;
 }
