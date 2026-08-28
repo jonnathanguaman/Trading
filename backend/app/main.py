@@ -9,6 +9,10 @@ from app.api.routes_setups import router as setups_router
 from app.api.routes_stats import router as stats_router
 from app.core.config import RuntimeSettings
 from app.core.logging import configure_logging
+from app.db.base import Base
+from app.db.models.market import CandleORM
+from app.db.models.setup import SetupORM
+from app.db.session import engine
 
 
 def create_app() -> FastAPI:
@@ -38,6 +42,12 @@ def create_app() -> FastAPI:
         await websocket.accept()
         await websocket.send_json({"event": "connected", "symbol": symbol})
         await websocket.close()
+
+    @app.on_event("startup")
+    async def create_dev_schema() -> None:
+        _ = (CandleORM, SetupORM)
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
 
     return app
 
