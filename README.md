@@ -68,6 +68,48 @@ python -m app.cli backtest --path ../data/nq.csv --symbol NQ
 python -m app.cli replay --path ../data/nq.csv --symbol NQ
 ```
 
+## Datos Recomendados Para Backtesting
+
+Para backtesting serio de NQ/MNQ, usa Databento con CME Globex `GLBX.MDP3` y schema `ohlcv-1m`.
+
+1. Crea una cuenta en Databento.
+2. Copia tu API key.
+3. Agregala a `.env` o a tu entorno:
+
+```env
+DATABENTO_API_KEY=tu_api_key
+```
+
+4. Descarga contrato continuo front month de NQ:
+
+```bash
+cd backend
+python -m app.cli download-databento \
+  --databento-symbol NQ.v.0 \
+  --start 2026-01-01 \
+  --end 2026-06-30 \
+  --output ../data/NQ_databento_1m_2026H1.csv
+```
+
+Para MNQ:
+
+```bash
+python -m app.cli download-databento \
+  --databento-symbol MNQ.v.0 \
+  --start 2026-01-01 \
+  --end 2026-06-30 \
+  --output ../data/MNQ_databento_1m_2026H1.csv
+```
+
+Luego valida y prueba:
+
+```bash
+python -m app.cli validate-data --path ../data/NQ_databento_1m_2026H1.csv --symbol NQ
+python -m app.cli backtest --path ../data/NQ_databento_1m_2026H1.csv --symbol NQ
+```
+
+El archivo generado queda listo para subirlo desde el dashboard.
+
 ## API
 
 - `GET /api/v1/health`

@@ -7,6 +7,7 @@ from pathlib import Path
 from app.backtest.engine import BacktestEngine
 from app.core.config import load_strategy_config
 from app.market_data.csv_provider import CSVProvider
+from app.market_data.databento_provider import download_ohlcv_1m_csv
 
 
 async def import_data(args: argparse.Namespace) -> None:
@@ -32,6 +33,18 @@ async def validate_data(args: argparse.Namespace) -> None:
     await import_data(args)
 
 
+async def download_databento(args: argparse.Namespace) -> None:
+    path = download_ohlcv_1m_csv(
+        symbol=args.databento_symbol,
+        start=args.start,
+        end=args.end,
+        output=args.output,
+        dataset=args.dataset,
+        stype_in=args.stype_in,
+    )
+    print(f"downloaded {args.databento_symbol} OHLCV-1m to {path}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser("NASDAQ IFVG Alerts V3")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -41,12 +54,20 @@ def main() -> None:
         p.add_argument("--symbol", default="NQ")
         p.add_argument("--timeframe", default="1m")
         p.add_argument("--config", default="config/strategy.default.yaml")
+    d = sub.add_parser("download-databento")
+    d.add_argument("--databento-symbol", default="NQ.v.0")
+    d.add_argument("--start", required=True)
+    d.add_argument("--end", required=True)
+    d.add_argument("--output", default="../data/NQ_databento_1m.csv")
+    d.add_argument("--dataset", default="GLBX.MDP3")
+    d.add_argument("--stype-in", default="continuous")
     args = parser.parse_args()
     handlers = {
         "import-data": import_data,
         "replay": replay,
         "backtest": backtest,
         "validate-data": validate_data,
+        "download-databento": download_databento,
     }
     asyncio.run(handlers[args.command](args))
 

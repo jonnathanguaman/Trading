@@ -14,7 +14,7 @@ class CSVProvider:
         self.timeframe = timeframe
 
     def _read(self) -> list[Candle]:
-        with self.path.open(newline="", encoding="utf-8") as handle:
+        with self.path.open(newline="", encoding="utf-8-sig") as handle:
             rows = csv.DictReader(handle)
             return [
                 Candle(
