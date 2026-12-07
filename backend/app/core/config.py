@@ -44,6 +44,13 @@ class LiquidityConfig(BaseModel):
     equal_level_tolerance_ticks: int = 4
     equal_level_min_touches: int = 2
     equal_level_max_age_bars: int = 100
+    # Level types that can be swept to start a setup; null = all (spec §10).
+    sweep_types: list[str] | None = None
+    # Timeframes whose confirmed swings become SWING_HIGH/SWING_LOW liquidity.
+    swing_timeframes: list[str] = Field(default_factory=lambda: ["1m", "5m", "15m"])
+    # "final": one PMH/PML after the premarket closes (spec §12); "running": every new
+    # premarket high/low while the window is open.
+    premarket_mode: Literal["running", "final"] = "running"
 
 
 class SweepConfig(BaseModel):
@@ -135,6 +142,11 @@ class SessionsConfig(BaseModel):
     rth: SessionWindowConfig = Field(default_factory=lambda: SessionWindowConfig(start="09:30", end="16:00"))
     primary_alert_window: SessionWindowConfig = Field(default_factory=lambda: SessionWindowConfig(start="09:30", end="11:30"))
     secondary_alert_window: SessionWindowConfig = Field(default_factory=lambda: SessionWindowConfig(start="13:30", end="15:30"))
+    # Start of the trading day for previous-day levels: "18:00" = CME Globex session,
+    # "00:00" = NY calendar day.
+    trading_day_start: str = "00:00"
+    # Windows whose final high/low become SESSION_HIGH / SESSION_LOW liquidity.
+    liquidity_sessions: list[SessionWindowConfig] = Field(default_factory=list)
 
 
 class AlertsConfig(BaseModel):

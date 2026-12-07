@@ -25,6 +25,12 @@ liquidity:
   equal_level_tolerance_ticks: 4
   equal_level_min_touches: 2
   equal_level_max_age_bars: 100
+  # Level types that can start a setup when swept; null = all (spec §10).
+  sweep_types: null
+  # Timeframes whose confirmed swings become SWING_HIGH / SWING_LOW liquidity.
+  swing_timeframes: ["1m", "5m", "15m"]
+  # final: one PMH/PML after the premarket closes (spec §12); running: every new extreme.
+  premarket_mode: final
 
 sweep:
   min_penetration_ticks: 1
@@ -95,6 +101,12 @@ sessions:
   secondary_alert_window:
     start: "13:30"
     end: "15:30"
+  # Trading day for previous-day levels: 18:00 = CME Globex session, 00:00 = calendar day.
+  trading_day_start: "18:00"
+  # Windows whose final high/low become SESSION_HIGH / SESSION_LOW liquidity.
+  liquidity_sessions:
+    - {start: "18:00", end: "23:59"}   # Asia
+    - {start: "02:00", end: "04:59"}   # London
 
 alerts:
   telegram_enabled: false

@@ -1,8 +1,8 @@
 import math
 from collections import defaultdict
-from datetime import date
+from datetime import date, timedelta
 
-from app.core.time import in_ny_window, to_ny
+from app.core.time import in_ny_window, parse_hhmm, to_ny
 from app.strategy.entities import Candle, LiquidityLevel, LiquidityType, SwingPoint
 
 
@@ -54,26 +54,71 @@ def premarket_levels(candles: list[Candle], start: str = "04:00", end: str = "09
     return levels
 
 
-class SessionLevelTracker:
-    """Incremental previous_day_levels + premarket_levels.
+class _Window:
+    """Running high/low of one time window per trading day."""
 
-    Feeding candles one by one yields, at each candle, the levels that a full
-    recomputation over all candles so far would add for the first time.
+    def __init__(self, start: str, end: str, high_type: LiquidityType, low_type: LiquidityType) -> None:
+        self.start, self.end = start, end
+        self.high_type, self.low_type = high_type, low_type
+        self.day: date | None = None
+        self.high = 0.0
+        self.low = 0.0
+        self.pending = False
+
+    def add(self, day: date, candle: Candle) -> None:
+        if day != self.day:
+            self.day, self.high, self.low = day, candle.high, candle.low
+        else:
+            self.high = max(self.high, candle.high)
+            self.low = min(self.low, candle.low)
+        self.pending = True
+
+    def levels(self, candle: Candle) -> list[LiquidityLevel]:
+        return [
+            LiquidityLevel(candle.symbol, candle.timeframe, self.high_type, self.high, candle.timestamp, 1.0),
+            LiquidityLevel(candle.symbol, candle.timeframe, self.low_type, self.low, candle.timestamp, 1.0),
+        ]
+
+
+class SessionLevelTracker:
+    """Previous-day, premarket and session highs/lows, one candle at a time.
+
+    - Previous day: high/low of the last trading day, published at the first candle of
+      the next one. A trading day starts at `trading_day_start` NY time ("18:00" follows
+      the CME Globex session; "00:00" is the calendar day).
+    - Premarket: with premarket_mode="final" one PMH/PML is published at the first candle
+      after the window, with the window's final values (spec §12). "running" publishes
+      the running high/low at every candle inside the window.
+    - Sessions: each (start, end) window publishes SESSION_HIGH/SESSION_LOW at the first
+      candle after it ends.
     """
 
-    def __init__(self, premarket_start: str = "04:00", premarket_end: str = "09:29") -> None:
-        self.premarket_start = premarket_start
-        self.premarket_end = premarket_end
+    def __init__(
+        self,
+        premarket_start: str = "04:00",
+        premarket_end: str = "09:29",
+        trading_day_start: str = "00:00",
+        premarket_mode: str = "running",
+        sessions: list[tuple[str, str]] | None = None,
+    ) -> None:
+        start = parse_hhmm(trading_day_start)
+        self._day_offset = timedelta(hours=start.hour, minutes=start.minute)
+        self.premarket_mode = premarket_mode
+        self._premarket = _Window(premarket_start, premarket_end, LiquidityType.PREMARKET_HIGH, LiquidityType.PREMARKET_LOW)
+        self._sessions = [_Window(a, b, LiquidityType.SESSION_HIGH, LiquidityType.SESSION_LOW) for a, b in sessions or []]
         self._day: date | None = None
         self._day_high = 0.0
         self._day_low = 0.0
-        self._premarket_day: date | None = None
-        self._premarket_high = 0.0
-        self._premarket_low = 0.0
+
+    def trading_day(self, candle: Candle) -> date:
+        local = to_ny(candle.timestamp)
+        if not self._day_offset:
+            return local.date()
+        return (local - self._day_offset).date() + timedelta(days=1)
 
     def update(self, candle: Candle) -> list[LiquidityLevel]:
         levels: list[LiquidityLevel] = []
-        day = to_ny(candle.timestamp).date()
+        day = self.trading_day(candle)
         if self._day is None or day != self._day:
             if self._day is not None:
                 levels.append(LiquidityLevel(candle.symbol, candle.timeframe, LiquidityType.PREVIOUS_DAY_HIGH, self._day_high, candle.timestamp, 1.0))
@@ -82,14 +127,22 @@ class SessionLevelTracker:
         else:
             self._day_high = max(self._day_high, candle.high)
             self._day_low = min(self._day_low, candle.low)
-        if in_ny_window(candle.timestamp, self.premarket_start, self.premarket_end):
-            if day != self._premarket_day:
-                self._premarket_day, self._premarket_high, self._premarket_low = day, candle.high, candle.low
-            else:
-                self._premarket_high = max(self._premarket_high, candle.high)
-                self._premarket_low = min(self._premarket_low, candle.low)
-            levels.append(LiquidityLevel(candle.symbol, candle.timeframe, LiquidityType.PREMARKET_HIGH, self._premarket_high, candle.timestamp, 1.0))
-            levels.append(LiquidityLevel(candle.symbol, candle.timeframe, LiquidityType.PREMARKET_LOW, self._premarket_low, candle.timestamp, 1.0))
+
+        premarket = self._premarket
+        if in_ny_window(candle.timestamp, premarket.start, premarket.end):
+            premarket.add(day, candle)
+            if self.premarket_mode == "running":
+                levels.extend(premarket.levels(candle))
+        elif premarket.pending and self.premarket_mode == "final":
+            levels.extend(premarket.levels(candle))
+            premarket.pending = False
+
+        for session in self._sessions:
+            if in_ny_window(candle.timestamp, session.start, session.end):
+                session.add(day, candle)
+            elif session.pending:
+                levels.extend(session.levels(candle))
+                session.pending = False
         return levels
 
 

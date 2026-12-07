@@ -18,6 +18,7 @@ from app.strategy.entities import (
     IFVGStatus,
     LiquidityLevel,
     LiquiditySweep,
+    LiquidityType,
     MarketStructureShift,
     Setup,
     SetupState,
@@ -155,6 +156,8 @@ class SetupEngine:
             state.swings[timeframe].append(swing)
             _trim(state.swings[timeframe])
             level_type = "SWING_HIGH" if swing.kind == "HIGH" else "SWING_LOW"
+            if timeframe not in self.config.liquidity.swing_timeframes or not self._sweepable(level_type):
+                continue
             level = LiquidityLevel(candle.symbol, timeframe, level_type, swing.price, candle.timestamp, 0.7)
             state.add_liquidity(level)
             emitted.append(self._emit("liquidity_created", candle, f"liq:{swing.kind}:{timeframe}:{swing.timestamp.isoformat()}:{swing.price}", {"type": level.type, "price": level.price}))
@@ -229,24 +232,38 @@ class SetupEngine:
         state = self.states[candle.symbol]
         emitted: list[StrategyEvent] = []
         existing = state.liquidity_keys
+        sessions = self.config.sessions
         if state.session_levels is None:
-            state.session_levels = SessionLevelTracker(self.config.sessions.premarket.start, self.config.sessions.premarket.end)
-        session_levels = state.session_levels.update(candle)
-        session_levels.extend(
-            equal_levels(
-                candles,
-                float(self.config.symbol(candle.symbol).tick_size),
-                self.config.liquidity.equal_level_tolerance_ticks,
-                self.config.liquidity.equal_level_min_touches,
-                self.config.liquidity.equal_level_max_age_bars,
+            state.session_levels = SessionLevelTracker(
+                sessions.premarket.start,
+                sessions.premarket.end,
+                trading_day_start=sessions.trading_day_start,
+                premarket_mode=self.config.liquidity.premarket_mode,
+                sessions=[(w.start, w.end) for w in sessions.liquidity_sessions],
             )
-        )
+        session_levels = [level for level in state.session_levels.update(candle) if self._sweepable(level.type)]
+        if self._sweepable(LiquidityType.EQUAL_HIGHS) or self._sweepable(LiquidityType.EQUAL_LOWS):
+            session_levels.extend(
+                level
+                for level in equal_levels(
+                    candles,
+                    float(self.config.symbol(candle.symbol).tick_size),
+                    self.config.liquidity.equal_level_tolerance_ticks,
+                    self.config.liquidity.equal_level_min_touches,
+                    self.config.liquidity.equal_level_max_age_bars,
+                )
+                if self._sweepable(level.type)
+            )
         for level in session_levels:
             key = (level.type, round(level.price, 8))
             if key not in existing:
                 state.add_liquidity(level)
                 emitted.append(self._emit("liquidity_created", candle, f"liq:{level.type}:{level.price}:{level.created_at.isoformat()}", {"type": level.type, "price": level.price}))
         return emitted
+
+    def _sweepable(self, level_type: str) -> bool:
+        allowed = self.config.liquidity.sweep_types
+        return allowed is None or level_type in allowed
 
     def _sequence(self, state: SymbolState) -> SequenceTracker:
         if state.sequence is None:
