@@ -31,6 +31,7 @@ from app.strategy.liquidity import SessionLevelTracker, equal_levels
 from app.strategy.scorer import score_setup
 from app.strategy.structure import detect_mss
 from app.strategy.swings import last_swings, newly_confirmed_swing
+from app.strategy.sequence import SequenceTracker
 from app.strategy.sweeps import ActiveLiquidityIndex
 from app.strategy.targets import build_risk_plan
 
@@ -71,6 +72,7 @@ class SymbolState:
     fvg_keys: set[tuple] = field(default_factory=set)
     active_ifvgs: list[IFVG] = field(default_factory=list)
     ifvg_sources: set[str] = field(default_factory=set)
+    sequence: SequenceTracker | None = None
 
     def add_liquidity(self, level: LiquidityLevel) -> None:
         self.active_liquidity.add(level)
@@ -141,7 +143,11 @@ class SetupEngine:
         tick_size = symbol_spec.tick_size
         atr = state.atr.setdefault(timeframe, IncrementalATR(self.config.atr_period)).update(candle)
         displacement = detect_displacement(candle, atr, self.config.displacement)
+        setup_tf = timeframe == self.config.timeframes.setup
+        sequence = self._sequence(state) if setup_tf else None
         if displacement:
+            if sequence:
+                sequence.add_displacement(index, displacement)
             state.displacements[timeframe].append(displacement)
             _trim(state.displacements[timeframe])
             emitted.append(self._emit("displacement", candle, f"disp:{candle.symbol}:{timeframe}:{candle.timestamp.isoformat()}", displacement.__dict__))
@@ -157,6 +163,7 @@ class SetupEngine:
             for sweep, swept_level in state.active_liquidity.sweep(candle, tick_size, self.config.sweep):
                 state.sweeps.append(sweep)
                 state.swept_liquidity[swept_level.id] = swept_level
+                sequence.add_sweep(index, sweep, swept_level.type)
                 if len(state.sweeps) > 2 * HISTORY_KEEP:
                     del state.sweeps[:-HISTORY_KEEP]
                     kept = {s.liquidity_level_id for s in state.sweeps}
@@ -165,6 +172,7 @@ class SetupEngine:
             mss = detect_mss(candle, state.swings[timeframe], displacement, self.config.mss)
             if mss:
                 state.mss[timeframe].append(mss)
+                sequence.add_mss(index, mss)
                 emitted.append(self._emit("mss", candle, f"mss:{candle.symbol}:{timeframe}:{mss.direction}:{mss.broken_time.isoformat()}", mss.__dict__))
             fvg = detect_fvg(candles, local_index, atr, tick_size, self.config.fvg, displacement is not None)
             if fvg:
@@ -180,21 +188,27 @@ class SetupEngine:
                     state.ifvgs.append(ifvg)
                     state.active_ifvgs.append(ifvg)
                     state.ifvg_sources.add(ifvg.source_fvg_id)
+                    sequence.link_ifvg(ifvg.id, ifvg.direction, index)
                     emitted.append(self._emit("ifvg_created", candle, f"ifvg:{ifvg.source_fvg_id}", ifvg.__dict__))
             # Closed zones never change again (update_fvg/update_ifvg return early for them).
             state.active_fvgs = [f for f in state.active_fvgs if f.status not in {ZoneStatus.INVALIDATED, ZoneStatus.EXPIRED}]
             for ifvg in state.active_ifvgs:
                 if update_ifvg(ifvg, candle, index, self.config.ifvg):
                     emitted.append(self._emit("ifvg_retested", candle, f"retest:{ifvg.id}:{ifvg.retest_count}", ifvg.__dict__))
-                    setup = self._build_setup(candle.symbol, ifvg, tick_size)
+                    setup = self._build_setup(candle.symbol, ifvg, tick_size, index)
                     if setup:
                         state.setups.append(setup)
                         emitted.append(self._emit("setup_triggered", candle, f"setup:{setup.ifvg_id}:{setup.score}", setup.__dict__))
-            state.active_ifvgs = [
+            still_active = [
                 i
                 for i in state.active_ifvgs
                 if i.status not in {IFVGStatus.FAILED, IFVGStatus.EXPIRED} and i.retest_count < self.config.ifvg.max_retests
             ]
+            if len(still_active) != len(state.active_ifvgs):
+                kept = {i.id for i in still_active}
+                sequence.forget({i.id for i in state.active_ifvgs if i.id not in kept})
+            state.active_ifvgs = still_active
+            sequence.prune(index)
         self.event_count += len(emitted)
         if self.keep_events:
             self.events.extend(emitted)
@@ -234,7 +248,17 @@ class SetupEngine:
                 emitted.append(self._emit("liquidity_created", candle, f"liq:{level.type}:{level.price}:{level.created_at.isoformat()}", {"type": level.type, "price": level.price}))
         return emitted
 
-    def _build_setup(self, symbol: str, ifvg: IFVG, tick_size: Decimal) -> Setup | None:
+    def _sequence(self, state: SymbolState) -> SequenceTracker:
+        if state.sequence is None:
+            cfg = self.config
+            state.sequence = SequenceTracker(
+                max_bars_after_sweep=cfg.mss.max_bars_after_sweep,
+                max_bars_sweep_to_ifvg=cfg.sequence.max_bars_sweep_to_ifvg,
+                horizon_bars=cfg.sequence.max_bars_sweep_to_ifvg + cfg.mss.max_bars_after_sweep + cfg.ifvg.max_bars_to_retest + 10,
+            )
+        return state.sequence
+
+    def _build_setup(self, symbol: str, ifvg: IFVG, tick_size: Decimal, retest_index: int) -> Setup | None:
         state = self.states[symbol]
         direction = Direction.SHORT if ifvg.direction == Direction.BEARISH else Direction.LONG
         setup_tf = self.config.timeframes.setup
@@ -246,9 +270,24 @@ class SetupEngine:
             if direction == Direction.LONG and htf_bias == "BEARISH":
                 return None
         entry, stop, targets, rr = build_risk_plan(direction, ifvg, state.swings[setup_tf], tick_size, self.config.risk)
-        recent_sweep = next((s for s in reversed(state.sweeps) if s.direction == ifvg.direction), None)
-        recent_mss = next((m for m in reversed(state.mss[setup_tf]) if m.direction == ifvg.direction), None)
-        has_displacement = any(d.direction == ifvg.direction for d in state.displacements[setup_tf][-5:])
+        liquidity_type = None
+        if self.config.sequence.enabled:
+            match = self._sequence(state).match(ifvg.id, ifvg.direction, ifvg.origin_bar_index, retest_index)
+            if self.config.sequence.require_sweep and match.sweep is None:
+                return None
+            if self.config.sequence.require_mss and match.mss is None:
+                return None
+            recent_sweep = match.sweep.sweep if match.sweep else None
+            recent_mss = match.mss
+            has_displacement = match.has_displacement
+            liquidity_type = match.sweep.liquidity_type if match.sweep else None
+        else:
+            recent_sweep = next((s for s in reversed(state.sweeps) if s.direction == ifvg.direction), None)
+            recent_mss = next((m for m in reversed(state.mss[setup_tf]) if m.direction == ifvg.direction), None)
+            has_displacement = any(d.direction == ifvg.direction for d in state.displacements[setup_tf][-5:])
+            if recent_sweep:
+                level = state.swept_liquidity.get(recent_sweep.liquidity_level_id)
+                liquidity_type = level.type if level else None
         score, reasons = score_setup(direction, ifvg, recent_sweep, recent_mss, has_displacement, htf_bias, rr, self.config)
         if score < self.config.scoring.alert_threshold:
             return None
@@ -256,10 +295,6 @@ class SetupEngine:
         if alert_key in self.alert_keys:
             return None
         self.alert_keys.add(alert_key)
-        liquidity_type = None
-        if recent_sweep:
-            level = state.swept_liquidity.get(recent_sweep.liquidity_level_id)
-            liquidity_type = level.type if level else None
         return Setup(
             symbol=symbol,
             direction=direction,

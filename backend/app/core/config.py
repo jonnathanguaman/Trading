@@ -81,6 +81,20 @@ class MSSConfig(BaseModel):
     max_bars_after_sweep: int = 20
 
 
+class SequenceConfig(BaseModel):
+    """Time-ordered chain sweep -> displacement -> MSS -> IFVG -> retest (spec §23, §28-30).
+
+    Windows are in setup-timeframe bars; the MSS window is mss.max_bars_after_sweep.
+    With enabled=false, scoring falls back to the latest same-direction sweep/MSS anywhere
+    in history (the pre-sequence behaviour).
+    """
+
+    enabled: bool = True
+    require_sweep: bool = True
+    require_mss: bool = True
+    max_bars_sweep_to_ifvg: int = Field(default=20, ge=0)
+
+
 class EntryConfig(BaseModel):
     mode: Literal["touch", "midpoint", "confirmation"] = "confirmation"
     require_ltf_confirmation: bool = True
@@ -167,6 +181,7 @@ class StrategyConfig(BaseModel):
     fvg: FVGConfig = Field(default_factory=FVGConfig)
     ifvg: IFVGConfig = Field(default_factory=IFVGConfig)
     mss: MSSConfig = Field(default_factory=MSSConfig)
+    sequence: SequenceConfig = Field(default_factory=SequenceConfig)
     entry: EntryConfig = Field(default_factory=EntryConfig)
     risk: RiskConfig = Field(default_factory=RiskConfig)
     htf: HTFConfig = Field(default_factory=HTFConfig)

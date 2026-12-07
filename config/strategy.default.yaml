@@ -112,3 +112,11 @@ backtest:
   max_hold_bars: 390               # 1m bars before an open trade is closed at market
   commission_per_contract_usd: 5.0 # round trip, including exchange fees
   slippage_ticks: 1                # on stop and expiry exits
+
+# Time-ordered chain sweep -> displacement -> MSS -> IFVG -> retest (spec §23, §28-30).
+# Windows in setup-timeframe (5m) bars; the MSS window is mss.max_bars_after_sweep.
+sequence:
+  enabled: true
+  require_sweep: true
+  require_mss: true
+  max_bars_sweep_to_ifvg: 20
