@@ -174,8 +174,11 @@ class StrategyConfig(BaseModel):
 
 def load_strategy_config(path: str | Path = "config/strategy.default.yaml") -> StrategyConfig:
     config_path = Path(path)
+    if not config_path.exists() and not config_path.is_absolute():
+        # CLI and API run from backend/, while config/ lives at the repo root.
+        config_path = Path(__file__).resolve().parents[3] / path
     if not config_path.exists():
-        return StrategyConfig()
+        raise FileNotFoundError(f"strategy config not found: {path}")
     raw = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
     if "atr" in raw and isinstance(raw["atr"], dict):
         raw["atr_period"] = raw["atr"].get("period", 14)

@@ -1,12 +1,13 @@
 from collections import defaultdict
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from decimal import Decimal
 
 from app import __version__
 from app.candles.aggregator import CandleAggregator
 from app.candles.validator import validate_candle
 from app.core.config import StrategyConfig
-from app.strategy.atr import atr_series
+from app.strategy.atr import IncrementalATR
 from app.strategy.displacement import detect_displacement
 from app.strategy.entities import (
     Candle,
@@ -14,6 +15,7 @@ from app.strategy.entities import (
     Displacement,
     FVG,
     IFVG,
+    IFVGStatus,
     LiquidityLevel,
     LiquiditySweep,
     MarketStructureShift,
@@ -21,39 +23,80 @@ from app.strategy.entities import (
     SetupState,
     StrategyEvent,
     SwingPoint,
+    ZoneStatus,
 )
 from app.strategy.fvg import detect_fvg, update_fvg, update_ifvg
 from app.strategy.htf_bias import calculate_htf_bias
-from app.strategy.liquidity import equal_levels, premarket_levels, previous_day_levels
+from app.strategy.liquidity import SessionLevelTracker, equal_levels
 from app.strategy.scorer import score_setup
 from app.strategy.structure import detect_mss
-from app.strategy.swings import newly_confirmed_swing
-from app.strategy.sweeps import detect_sweeps
+from app.strategy.swings import last_swings, newly_confirmed_swing
+from app.strategy.sweeps import ActiveLiquidityIndex
 from app.strategy.targets import build_risk_plan
+
+
+# Swings and displacements are only read from the end (last few of a kind), so a long
+# tail of history is enough; trimming keeps memory flat over multi-year backtests.
+HISTORY_KEEP = 1000
+
+
+def _trim(items: list) -> None:
+    if len(items) > 2 * HISTORY_KEEP:
+        del items[:-HISTORY_KEEP]
 
 
 @dataclass
 class SymbolState:
+    # Only the most recent candles per timeframe are kept; candle_offset[tf] is the
+    # global bar index of candles[tf][0], so bar indexes stay stable after trimming.
     candles: dict[str, list[Candle]] = field(default_factory=lambda: defaultdict(list))
+    candle_offset: dict[str, int] = field(default_factory=lambda: defaultdict(int))
     aggregators: dict[str, CandleAggregator] = field(default_factory=dict)
     swings: dict[str, list[SwingPoint]] = field(default_factory=lambda: defaultdict(list))
-    liquidity: list[LiquidityLevel] = field(default_factory=list)
     sweeps: list[LiquiditySweep] = field(default_factory=list)
     displacements: dict[str, list[Displacement]] = field(default_factory=lambda: defaultdict(list))
     mss: dict[str, list[MarketStructureShift]] = field(default_factory=lambda: defaultdict(list))
     fvgs: list[FVG] = field(default_factory=list)
     ifvgs: list[IFVG] = field(default_factory=list)
     setups: list[Setup] = field(default_factory=list)
+    # Incremental indexes so each candle costs the same regardless of history length.
+    atr: dict[str, IncrementalATR] = field(default_factory=dict)
+    session_levels: SessionLevelTracker | None = None
+    active_liquidity: ActiveLiquidityIndex = field(default_factory=ActiveLiquidityIndex)
+    # (type, price) of every level ever created: a level is never created twice.
+    liquidity_keys: set[tuple[str, float]] = field(default_factory=set)
+    # Swept levels by id, for describing the sweep behind a setup.
+    swept_liquidity: dict[str, LiquidityLevel] = field(default_factory=dict)
+    active_fvgs: list[FVG] = field(default_factory=list)
+    fvg_keys: set[tuple] = field(default_factory=set)
+    active_ifvgs: list[IFVG] = field(default_factory=list)
+    ifvg_sources: set[str] = field(default_factory=set)
+
+    def add_liquidity(self, level: LiquidityLevel) -> None:
+        self.active_liquidity.add(level)
+        self.liquidity_keys.add((level.type, round(level.price, 8)))
 
 
 class SetupEngine:
-    def __init__(self, config: StrategyConfig) -> None:
+    # Duplicate 1m candles are detected within this window (replays and reconnects).
+    CANDLE_DEDUP_WINDOW = timedelta(days=3)
+
+    def __init__(self, config: StrategyConfig, keep_events: bool = True) -> None:
         self.config = config
+        self.keep_events = keep_events
         self.states: dict[str, SymbolState] = defaultdict(SymbolState)
         self.events: list[StrategyEvent] = []
+        self.event_count = 0
         self._event_keys: set[str] = set()
         self._candle_keys: set[tuple[str, str, object]] = set()
+        self._candle_keys_pruned_at: datetime | None = None
         self.alert_keys: set[str] = set()
+        structure = config.structure
+        self.max_history = max(
+            500,
+            config.liquidity.equal_level_max_age_bars + 10,
+            structure.pivot_left + structure.pivot_right + 10,
+        )
 
     def process_1m(self, candle: Candle) -> list[StrategyEvent]:
         symbol_spec = self.config.symbol(candle.symbol)
@@ -62,6 +105,7 @@ class SetupEngine:
         if key in self._candle_keys:
             return []
         self._candle_keys.add(key)
+        self._prune_candle_keys(candle.timestamp)
         state = self.states[candle.symbol]
         emitted: list[StrategyEvent] = []
         emitted.extend(self._process_timeframe(candle, self.config.timeframes.entry))
@@ -87,60 +131,93 @@ class SetupEngine:
         emitted: list[StrategyEvent] = []
         candles = state.candles[timeframe]
         candles.append(candle)
-        index = len(candles) - 1
+        if len(candles) > 2 * self.max_history:
+            drop = len(candles) - self.max_history
+            del candles[:drop]
+            state.candle_offset[timeframe] += drop
+        local_index = len(candles) - 1
+        index = state.candle_offset[timeframe] + local_index
         symbol_spec = self.config.symbol(candle.symbol)
         tick_size = symbol_spec.tick_size
-        atr_values = atr_series(candles, self.config.atr_period)
-        atr = atr_values[-1]
+        atr = state.atr.setdefault(timeframe, IncrementalATR(self.config.atr_period)).update(candle)
         displacement = detect_displacement(candle, atr, self.config.displacement)
         if displacement:
             state.displacements[timeframe].append(displacement)
+            _trim(state.displacements[timeframe])
             emitted.append(self._emit("displacement", candle, f"disp:{candle.symbol}:{timeframe}:{candle.timestamp.isoformat()}", displacement.__dict__))
-        for swing in newly_confirmed_swing(candles, self.config.structure.pivot_left, self.config.structure.pivot_right):
+        for swing in newly_confirmed_swing(candles, self.config.structure.pivot_left, self.config.structure.pivot_right, state.candle_offset[timeframe]):
             state.swings[timeframe].append(swing)
+            _trim(state.swings[timeframe])
             level_type = "SWING_HIGH" if swing.kind == "HIGH" else "SWING_LOW"
             level = LiquidityLevel(candle.symbol, timeframe, level_type, swing.price, candle.timestamp, 0.7)
-            state.liquidity.append(level)
+            state.add_liquidity(level)
             emitted.append(self._emit("liquidity_created", candle, f"liq:{swing.kind}:{timeframe}:{swing.timestamp.isoformat()}:{swing.price}", {"type": level.type, "price": level.price}))
         emitted.extend(self._refresh_session_liquidity(candle, candles, timeframe))
         if timeframe == self.config.timeframes.setup:
-            sweeps = detect_sweeps(candle, state.liquidity, tick_size, self.config.sweep)
-            for sweep in sweeps:
+            for sweep, swept_level in state.active_liquidity.sweep(candle, tick_size, self.config.sweep):
                 state.sweeps.append(sweep)
+                state.swept_liquidity[swept_level.id] = swept_level
+                if len(state.sweeps) > 2 * HISTORY_KEEP:
+                    del state.sweeps[:-HISTORY_KEEP]
+                    kept = {s.liquidity_level_id for s in state.sweeps}
+                    state.swept_liquidity = {k: v for k, v in state.swept_liquidity.items() if k in kept}
                 emitted.append(self._emit("liquidity_swept", candle, f"sweep:{sweep.liquidity_level_id}:{sweep.rejection_time.isoformat()}", sweep.__dict__))
             mss = detect_mss(candle, state.swings[timeframe], displacement, self.config.mss)
             if mss:
                 state.mss[timeframe].append(mss)
                 emitted.append(self._emit("mss", candle, f"mss:{candle.symbol}:{timeframe}:{mss.direction}:{mss.broken_time.isoformat()}", mss.__dict__))
-            fvg = detect_fvg(candles, index, atr, tick_size, self.config.fvg, displacement is not None)
+            fvg = detect_fvg(candles, local_index, atr, tick_size, self.config.fvg, displacement is not None)
             if fvg:
+                fvg.origin_bar_index = index
                 if not self._existing_fvg(state, fvg):
                     state.fvgs.append(fvg)
+                    state.active_fvgs.append(fvg)
+                    state.fvg_keys.add(self._fvg_key(fvg))
                     emitted.append(self._emit("fvg_created", candle, f"fvg:{candle.symbol}:{timeframe}:{fvg.direction}:{fvg.origin_bar_index}:{fvg.lower_price}:{fvg.upper_price}", fvg.__dict__))
-            for existing in list(state.fvgs):
+            for existing in list(state.active_fvgs):
                 ifvg = update_fvg(existing, candle, index, self.config.ifvg)
                 if ifvg and not self._existing_ifvg(state, ifvg):
                     state.ifvgs.append(ifvg)
+                    state.active_ifvgs.append(ifvg)
+                    state.ifvg_sources.add(ifvg.source_fvg_id)
                     emitted.append(self._emit("ifvg_created", candle, f"ifvg:{ifvg.source_fvg_id}", ifvg.__dict__))
-            for ifvg in state.ifvgs:
+            # Closed zones never change again (update_fvg/update_ifvg return early for them).
+            state.active_fvgs = [f for f in state.active_fvgs if f.status not in {ZoneStatus.INVALIDATED, ZoneStatus.EXPIRED}]
+            for ifvg in state.active_ifvgs:
                 if update_ifvg(ifvg, candle, index, self.config.ifvg):
                     emitted.append(self._emit("ifvg_retested", candle, f"retest:{ifvg.id}:{ifvg.retest_count}", ifvg.__dict__))
                     setup = self._build_setup(candle.symbol, ifvg, tick_size)
                     if setup:
                         state.setups.append(setup)
                         emitted.append(self._emit("setup_triggered", candle, f"setup:{setup.ifvg_id}:{setup.score}", setup.__dict__))
-        self.events.extend(emitted)
+            state.active_ifvgs = [
+                i
+                for i in state.active_ifvgs
+                if i.status not in {IFVGStatus.FAILED, IFVGStatus.EXPIRED} and i.retest_count < self.config.ifvg.max_retests
+            ]
+        self.event_count += len(emitted)
+        if self.keep_events:
+            self.events.extend(emitted)
         return emitted
+
+    def _prune_candle_keys(self, now: datetime) -> None:
+        if self._candle_keys_pruned_at is None:
+            self._candle_keys_pruned_at = now
+        if now - self._candle_keys_pruned_at < self.CANDLE_DEDUP_WINDOW:
+            return
+        cutoff = now - self.CANDLE_DEDUP_WINDOW
+        self._candle_keys = {k for k in self._candle_keys if k[2] >= cutoff}
+        self._candle_keys_pruned_at = now
 
     def _refresh_session_liquidity(self, candle: Candle, candles: list[Candle], timeframe: str) -> list[StrategyEvent]:
         if timeframe != self.config.timeframes.setup:
             return []
         state = self.states[candle.symbol]
         emitted: list[StrategyEvent] = []
-        existing = {(l.type, round(l.price, 8)) for l in state.liquidity}
-        session_levels = []
-        session_levels.extend(previous_day_levels(candles))
-        session_levels.extend(premarket_levels(candles, self.config.sessions.premarket.start, self.config.sessions.premarket.end))
+        existing = state.liquidity_keys
+        if state.session_levels is None:
+            state.session_levels = SessionLevelTracker(self.config.sessions.premarket.start, self.config.sessions.premarket.end)
+        session_levels = state.session_levels.update(candle)
         session_levels.extend(
             equal_levels(
                 candles,
@@ -153,8 +230,7 @@ class SetupEngine:
         for level in session_levels:
             key = (level.type, round(level.price, 8))
             if key not in existing:
-                state.liquidity.append(level)
-                existing.add(key)
+                state.add_liquidity(level)
                 emitted.append(self._emit("liquidity_created", candle, f"liq:{level.type}:{level.price}:{level.created_at.isoformat()}", {"type": level.type, "price": level.price}))
         return emitted
 
@@ -182,7 +258,7 @@ class SetupEngine:
         self.alert_keys.add(alert_key)
         liquidity_type = None
         if recent_sweep:
-            level = next((level for level in state.liquidity if level.id == recent_sweep.liquidity_level_id), None)
+            level = state.swept_liquidity.get(recent_sweep.liquidity_level_id)
             liquidity_type = level.type if level else None
         return Setup(
             symbol=symbol,
@@ -202,19 +278,15 @@ class SetupEngine:
             strategy_version=__version__,
         )
 
+    @staticmethod
+    def _fvg_key(fvg: FVG) -> tuple:
+        return (fvg.symbol, fvg.timeframe, fvg.direction, fvg.origin_bar_index, fvg.lower_price, fvg.upper_price)
+
     def _existing_fvg(self, state: SymbolState, candidate: FVG) -> bool:
-        return any(
-            f.symbol == candidate.symbol
-            and f.timeframe == candidate.timeframe
-            and f.direction == candidate.direction
-            and f.origin_bar_index == candidate.origin_bar_index
-            and f.lower_price == candidate.lower_price
-            and f.upper_price == candidate.upper_price
-            for f in state.fvgs
-        )
+        return self._fvg_key(candidate) in state.fvg_keys
 
     def _existing_ifvg(self, state: SymbolState, candidate: IFVG) -> bool:
-        return any(i.source_fvg_id == candidate.source_fvg_id for i in state.ifvgs)
+        return candidate.source_fvg_id in state.ifvg_sources
 
     def _emit(self, event_type: str, candle: Candle, key: str, payload: dict) -> StrategyEvent:
         if key in self._event_keys:

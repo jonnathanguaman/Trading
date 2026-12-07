@@ -1,5 +1,5 @@
 import csv
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from datetime import datetime
 from pathlib import Path
 
@@ -13,11 +13,11 @@ class CSVProvider:
         self.symbol = symbol
         self.timeframe = timeframe
 
-    def _read(self) -> list[Candle]:
+    def iter_candles(self) -> Iterator[Candle]:
+        """Stream candles from disk one row at a time."""
         with self.path.open(newline="", encoding="utf-8-sig") as handle:
-            rows = csv.DictReader(handle)
-            return [
-                Candle(
+            for row in csv.DictReader(handle):
+                yield Candle(
                     symbol=row.get("symbol") or self.symbol,
                     timeframe=row.get("timeframe") or self.timeframe,
                     timestamp=ensure_utc(datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00"))),
@@ -27,8 +27,9 @@ class CSVProvider:
                     close=float(row["close"]),
                     volume=float(row["volume"]) if row.get("volume") else None,
                 )
-                for row in rows
-            ]
+
+    def _read(self) -> list[Candle]:
+        return list(self.iter_candles())
 
     async def stream_trades(self, symbol: str) -> AsyncIterator[dict]:
         if False:
