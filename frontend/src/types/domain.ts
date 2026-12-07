@@ -19,12 +19,28 @@ export interface Setup {
   rr: number;
   htf_bias: string;
   outcome?: string;
+  filled_at?: string | null;
+  exit_at?: string | null;
+  exit_price?: number | null;
+  realized_r?: number | null;
+  net_r?: number | null;
+  ambiguous?: boolean;
   reasons: ScoreReason[];
 }
 
 export interface SummaryStats {
   total_setups: number;
+  triggered_setups?: number;
+  no_trigger?: number;
   closed_setups?: number;
+  wins?: number;
+  losses?: number;
+  expired?: number;
+  expectancy_r_gross?: number;
+  total_r?: number;
+  max_drawdown_r?: number;
+  max_consecutive_losses?: number;
+  setup_frequency_per_day?: number;
   win_rate: number;
   avg_rr?: number;
   median_rr?: number;

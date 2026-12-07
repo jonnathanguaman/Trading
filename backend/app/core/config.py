@@ -133,7 +133,18 @@ class AlertsConfig(BaseModel):
 
 
 class BacktestConfig(BaseModel):
+    # A 1m bar that touches both stop and target: conservative/stop_first count the stop.
     ambiguous_bar_policy: Literal["conservative", "target_first", "stop_first"] = "conservative"
+    # 1m bars after the alert for price to trade at the entry; otherwise NO_TRIGGER.
+    entry_expiry_bars: int = Field(default=60, ge=1)
+    # Which target (1-3) closes the whole position.
+    exit_target: int = Field(default=1, ge=1, le=3)
+    # 1m bars a filled trade may stay open before it is closed at market (EXPIRED).
+    max_hold_bars: int = Field(default=390, ge=1)
+    # Round-trip commission + exchange fees per contract, in USD.
+    commission_per_contract_usd: float = Field(default=5.0, ge=0)
+    # Adverse ticks on market exits (stop and expiry). Limit entries/targets get none.
+    slippage_ticks: int = Field(default=1, ge=0)
 
 
 class SymbolConfig(BaseModel):

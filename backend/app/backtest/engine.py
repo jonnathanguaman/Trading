@@ -36,7 +36,9 @@ class BacktestEngine:
         engine = SetupEngine(self.config, keep_events=keep_events)
         all_setups: list[Setup] = []
         open_setups: list[Setup] = []
-        policy = self.config.backtest.ambiguous_bar_policy
+        execution = self.config.backtest
+        spec = self.config.symbol(symbol)
+        point_value, tick_size = float(spec.point_value), float(spec.tick_size)
         for candle in candles:
             engine.process_1m(candle)
             state = engine.states[symbol]
@@ -46,7 +48,7 @@ class BacktestEngine:
             open_setups.extend(new_setups)
             if open_setups:
                 for setup in open_setups:
-                    update_outcome(setup, candle, policy)
+                    update_outcome(setup, candle, execution, point_value, tick_size)
                 open_setups = [s for s in open_setups if s.outcome == Outcome.OPEN]
         engine.flush()
         return BacktestResult(

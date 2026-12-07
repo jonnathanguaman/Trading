@@ -52,5 +52,11 @@ def _setup_payload(setup):
         "rr": setup.rr,
         "htf_bias": setup.htf_bias,
         "outcome": setup.outcome.value,
+        "filled_at": setup.filled_at,
+        "exit_at": setup.exit_at,
+        "exit_price": setup.exit_price,
+        "realized_r": setup.realized_r,
+        "net_r": setup.net_r,
+        "ambiguous": setup.ambiguous,
         "reasons": [r.__dict__ for r in setup.reasons],
     }
