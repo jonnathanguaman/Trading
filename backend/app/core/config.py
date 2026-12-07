@@ -103,10 +103,21 @@ class SequenceConfig(BaseModel):
 
 
 class EntryConfig(BaseModel):
+    """Lower-timeframe confirmation after the IFVG retest (spec §31, §40).
+
+    With require_ltf_confirmation the setup waits after the retest until a 1m candle
+    closes beyond the latest micro swing (below a swing low for SHORT), within
+    confirmation_timeout_bars; otherwise it is dropped (RETEST_WITHOUT_CONFIRMATION).
+    mode=confirmation enters at that candle's close; mode=midpoint then places a limit
+    at the IFVG midpoint. Without confirmation the entry is the midpoint limit.
+    """
+
     mode: Literal["touch", "midpoint", "confirmation"] = "confirmation"
     require_ltf_confirmation: bool = True
     ltf: str = "1m"
-    confirmation_timeout_bars: int = 10
+    confirmation_timeout_bars: int = Field(default=10, ge=1)
+    # How far back (1m bars before the retest bar opened) a micro swing may have formed.
+    micro_swing_lookback_bars: int = Field(default=10, ge=0)
 
 
 class RiskConfig(BaseModel):

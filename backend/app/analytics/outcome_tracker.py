@@ -22,6 +22,8 @@ def update_outcome(
     """Advance the trade with one 1m candle that closed after the setup was alerted."""
     if setup.outcome != Outcome.OPEN:
         return setup.outcome
+    if setup.track_after is not None and candle.timestamp <= setup.track_after:
+        return setup.outcome
     config = config or BacktestConfig()
     short = setup.direction == Direction.SHORT
     target_index = min(config.exit_target, len(setup.targets)) - 1
@@ -38,7 +40,7 @@ def update_outcome(
             # before the fill.
             stop_hit = candle.high >= setup.stop if short else candle.low <= setup.stop
             if stop_hit:
-                _close(setup, candle, Outcome.LOSS, _market_exit(setup.stop, short, config, tick_size), config, point_value)
+                _close(setup, candle, Outcome.LOSS, _market_exit(setup.stop, short, config, tick_size), config, point_value, tick_size)
             return setup.outcome
         ran_away = candle.low <= setup.targets[0] if short else candle.high >= setup.targets[0]
         if ran_away or setup.bars_waiting >= config.entry_expiry_bars:
@@ -58,11 +60,11 @@ def update_outcome(
         else:
             target_hit = False
     if target_hit:
-        _close(setup, candle, _WIN_BY_TARGET[target_index + 1], target, config, point_value)
+        _close(setup, candle, _WIN_BY_TARGET[target_index + 1], target, config, point_value, tick_size)
     elif stop_hit:
-        _close(setup, candle, Outcome.LOSS, _market_exit(setup.stop, short, config, tick_size), config, point_value)
+        _close(setup, candle, Outcome.LOSS, _market_exit(setup.stop, short, config, tick_size), config, point_value, tick_size)
     elif setup.bars_held >= config.max_hold_bars:
-        _close(setup, candle, Outcome.EXPIRED, _market_exit(candle.close, short, config, tick_size), config, point_value)
+        _close(setup, candle, Outcome.EXPIRED, _market_exit(candle.close, short, config, tick_size), config, point_value, tick_size)
     return setup.outcome
 
 
@@ -75,7 +77,7 @@ def _market_exit(price: float, short: bool, config: BacktestConfig, tick_size: f
     return price + slippage if short else price - slippage
 
 
-def _close(setup: Setup, candle: Candle, outcome: Outcome, exit_price: float, config: BacktestConfig, point_value: float) -> None:
+def _close(setup: Setup, candle: Candle, outcome: Outcome, exit_price: float, config: BacktestConfig, point_value: float, tick_size: float) -> None:
     risk = risk_points(setup)
     move = (setup.entry - exit_price) if setup.direction == Direction.SHORT else (exit_price - setup.entry)
     setup.outcome = outcome
@@ -83,4 +85,6 @@ def _close(setup: Setup, candle: Candle, outcome: Outcome, exit_price: float, co
     setup.exit_price = exit_price
     setup.realized_r = move / risk if risk > 0 else 0.0
     commission_r = config.commission_per_contract_usd / (risk * point_value) if risk > 0 and point_value > 0 else 0.0
-    setup.net_r = setup.realized_r - commission_r
+    # A market entry at the confirmation close pays slippage on the way in too.
+    entry_slippage_r = config.slippage_ticks * tick_size / risk if setup.entry_type == "market" and risk > 0 else 0.0
+    setup.net_r = setup.realized_r - commission_r - entry_slippage_r

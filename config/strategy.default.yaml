@@ -63,7 +63,7 @@ mss:
   max_bars_after_sweep: 20
 
 entry:
-  mode: confirmation
+  mode: midpoint                   # confirmation = market at the confirming close; midpoint = then limit at IFVG midpoint
   require_ltf_confirmation: true
   ltf: 1m
   confirmation_timeout_bars: 10

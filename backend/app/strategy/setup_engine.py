@@ -48,6 +48,16 @@ def _trim(items: list) -> None:
 
 
 @dataclass
+class PendingEntry:
+    """A retested setup waiting for lower-timeframe confirmation (spec §31)."""
+
+    setup: Setup
+    micro_swing_from: datetime
+    bars: int = 0
+    last_checked: datetime | None = None
+
+
+@dataclass
 class SymbolState:
     # Only the most recent candles per timeframe are kept; candle_offset[tf] is the
     # global bar index of candles[tf][0], so bar indexes stay stable after trimming.
@@ -74,6 +84,7 @@ class SymbolState:
     active_ifvgs: list[IFVG] = field(default_factory=list)
     ifvg_sources: set[str] = field(default_factory=set)
     sequence: SequenceTracker | None = None
+    pending_entries: list[PendingEntry] = field(default_factory=list)
 
     def add_liquidity(self, level: LiquidityLevel) -> None:
         self.active_liquidity.add(level)
@@ -117,7 +128,69 @@ class SetupEngine:
             completed = aggregator.update(candle)
             if completed:
                 emitted.extend(self._process_timeframe(completed, timeframe))
+        if state.pending_entries:
+            # After the 5m/15m closes, so a retest confirmed by this very candle counts.
+            confirmations = self._check_pending_entries(state, candle)
+            self.event_count += len(confirmations)
+            if self.keep_events:
+                self.events.extend(confirmations)
+            emitted.extend(confirmations)
         return emitted
+
+    def _check_pending_entries(self, state: SymbolState, candle: Candle) -> list[StrategyEvent]:
+        entry_cfg = self.config.entry
+        emitted: list[StrategyEvent] = []
+        still_waiting: list[PendingEntry] = []
+        micro_swings = state.swings[self.config.timeframes.entry]
+        for pending in state.pending_entries:
+            if pending.last_checked == candle.timestamp:
+                still_waiting.append(pending)
+                continue
+            pending.last_checked = candle.timestamp
+            pending.bars += 1
+            setup = pending.setup
+            short = setup.direction == Direction.SHORT
+            if (candle.high >= setup.stop) if short else (candle.low <= setup.stop):
+                emitted.append(self._emit("retest_invalidated", candle, f"retest_invalidated:{setup.id}", {"setup_id": str(setup.id)}))
+                continue
+            kind = "LOW" if short else "HIGH"
+            micro = next(
+                (
+                    s
+                    for s in reversed(micro_swings)
+                    if s.kind == kind and pending.micro_swing_from <= s.timestamp < candle.timestamp
+                ),
+                None,
+            )
+            if micro is not None and ((candle.close < micro.price) if short else (candle.close > micro.price)):
+                if self._confirm(setup, candle):
+                    state.setups.append(setup)
+                    emitted.append(self._emit("setup_triggered", candle, f"setup:{setup.ifvg_id}:{setup.score}", setup.__dict__))
+                continue
+            if pending.bars >= entry_cfg.confirmation_timeout_bars:
+                emitted.append(self._emit("retest_without_confirmation", candle, f"no_confirmation:{setup.id}", {"setup_id": str(setup.id)}))
+                continue
+            still_waiting.append(pending)
+        state.pending_entries = still_waiting
+        return emitted
+
+    def _confirm(self, setup: Setup, candle: Candle) -> bool:
+        """Turn a pending setup into an alert at the confirmation candle's close."""
+        setup.created_at = candle.timestamp
+        setup.track_after = candle.timestamp
+        if self.config.entry.mode != "confirmation":
+            return True
+        risk = abs(setup.stop - candle.close)
+        if risk <= 0:
+            return False
+        sign = -1 if setup.direction == Direction.SHORT else 1
+        setup.zone_entry = setup.entry
+        setup.entry = candle.close
+        setup.entry_type = "market"
+        setup.filled_at = candle.timestamp
+        setup.targets = [candle.close + sign * risk * multiple for multiple in (1, 2, 3)]
+        setup.rr = abs(setup.targets[1] - setup.entry) / risk
+        return True
 
     def flush(self) -> list[StrategyEvent]:
         emitted: list[StrategyEvent] = []
@@ -199,7 +272,11 @@ class SetupEngine:
                 if update_ifvg(ifvg, candle, index, self.config.ifvg):
                     emitted.append(self._emit("ifvg_retested", candle, f"retest:{ifvg.id}:{ifvg.retest_count}", ifvg.__dict__))
                     setup = self._build_setup(candle.symbol, ifvg, tick_size, index)
-                    if setup:
+                    if setup and self.config.entry.require_ltf_confirmation:
+                        lookback = timedelta(minutes=self.config.entry.micro_swing_lookback_bars)
+                        state.pending_entries.append(PendingEntry(setup, micro_swing_from=candle.timestamp - lookback))
+                        emitted.append(self._emit("setup_ready", candle, f"ready:{setup.ifvg_id}:{setup.score}", {"setup_id": str(setup.id)}))
+                    elif setup:
                         state.setups.append(setup)
                         emitted.append(self._emit("setup_triggered", candle, f"setup:{setup.ifvg_id}:{setup.score}", setup.__dict__))
             still_active = [

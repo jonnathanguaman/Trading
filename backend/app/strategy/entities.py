@@ -208,6 +208,13 @@ class Setup:
     ambiguous: bool = False
     bars_waiting: int = 0
     bars_held: int = 0
+    # "limit": wait for price to trade at entry; "market": filled at the confirmation close.
+    entry_type: str = "limit"
+    # Outcome tracking starts with the first candle after this time (the confirmation
+    # candle itself closed at the entry, so its range happened before the trade).
+    track_after: datetime | None = None
+    # IFVG midpoint, kept when the entry is the confirmation close (spec §40).
+    zone_entry: float | None = None
 
 
 @dataclass(frozen=True)
