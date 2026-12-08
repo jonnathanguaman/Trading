@@ -1,4 +1,5 @@
 from app.strategy.entities import Direction, Displacement, MarketStructureShift, SwingPoint
+from app.strategy.swings import last_swings
 
 
 def calculate_htf_bias(
@@ -9,8 +10,8 @@ def calculate_htf_bias(
     score = 0
     if structures:
         score += 2 if structures[-1].direction == Direction.BULLISH else -2
-    highs = [s for s in swings if s.kind == "HIGH"][-3:]
-    lows = [s for s in swings if s.kind == "LOW"][-3:]
+    highs = last_swings(swings, "HIGH", 3)
+    lows = last_swings(swings, "LOW", 3)
     if len(highs) >= 2 and len(lows) >= 2:
         if highs[-1].price > highs[-2].price and lows[-1].price > lows[-2].price:
             score += 1

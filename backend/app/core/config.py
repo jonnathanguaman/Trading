@@ -44,6 +44,13 @@ class LiquidityConfig(BaseModel):
     equal_level_tolerance_ticks: int = 4
     equal_level_min_touches: int = 2
     equal_level_max_age_bars: int = 100
+    # Level types that can be swept to start a setup; null = all (spec §10).
+    sweep_types: list[str] | None = None
+    # Timeframes whose confirmed swings become SWING_HIGH/SWING_LOW liquidity.
+    swing_timeframes: list[str] = Field(default_factory=lambda: ["1m", "5m", "15m"])
+    # "final": one PMH/PML after the premarket closes (spec §12); "running": every new
+    # premarket high/low while the window is open.
+    premarket_mode: Literal["running", "final"] = "running"
 
 
 class SweepConfig(BaseModel):
@@ -81,16 +88,46 @@ class MSSConfig(BaseModel):
     max_bars_after_sweep: int = 20
 
 
+class SequenceConfig(BaseModel):
+    """Time-ordered chain sweep -> displacement -> MSS -> IFVG -> retest (spec §23, §28-30).
+
+    Windows are in setup-timeframe bars; the MSS window is mss.max_bars_after_sweep.
+    With enabled=false, scoring falls back to the latest same-direction sweep/MSS anywhere
+    in history (the pre-sequence behaviour).
+    """
+
+    enabled: bool = True
+    require_sweep: bool = True
+    require_mss: bool = True
+    max_bars_sweep_to_ifvg: int = Field(default=20, ge=0)
+
+
 class EntryConfig(BaseModel):
+    """Lower-timeframe confirmation after the IFVG retest (spec §31, §40).
+
+    With require_ltf_confirmation the setup waits after the retest until a 1m candle
+    closes beyond the latest micro swing (below a swing low for SHORT), within
+    confirmation_timeout_bars; otherwise it is dropped (RETEST_WITHOUT_CONFIRMATION).
+    mode=confirmation enters at that candle's close; mode=midpoint then places a limit
+    at the IFVG midpoint. Without confirmation the entry is the midpoint limit.
+    """
+
     mode: Literal["touch", "midpoint", "confirmation"] = "confirmation"
     require_ltf_confirmation: bool = True
     ltf: str = "1m"
-    confirmation_timeout_bars: int = 10
+    confirmation_timeout_bars: int = Field(default=10, ge=1)
+    # How far back (1m bars before the retest bar opened) a micro swing may have formed.
+    micro_swing_lookback_bars: int = Field(default=10, ge=0)
 
 
 class RiskConfig(BaseModel):
-    stop_mode: Literal["swing", "zone"] = "swing"
+    # See app.strategy.targets.protective_stop (spec §41). last_swings is the pre-§41
+    # behaviour (last three setup-timeframe swings).
+    stop_mode: Literal["swing", "retest", "zone", "atr", "last_swings"] = "swing"
     stop_buffer_ticks: int = 4
+    stop_atr_multiple: float = Field(default=1.5, gt=0)
+    # Minimum entry-to-stop distance; closer stops are widened to it.
+    min_stop_ticks: int = Field(default=0, ge=0)
     minimum_rr: float = 2.0
 
 
@@ -121,6 +158,11 @@ class SessionsConfig(BaseModel):
     rth: SessionWindowConfig = Field(default_factory=lambda: SessionWindowConfig(start="09:30", end="16:00"))
     primary_alert_window: SessionWindowConfig = Field(default_factory=lambda: SessionWindowConfig(start="09:30", end="11:30"))
     secondary_alert_window: SessionWindowConfig = Field(default_factory=lambda: SessionWindowConfig(start="13:30", end="15:30"))
+    # Start of the trading day for previous-day levels: "18:00" = CME Globex session,
+    # "00:00" = NY calendar day.
+    trading_day_start: str = "00:00"
+    # Windows whose final high/low become SESSION_HIGH / SESSION_LOW liquidity.
+    liquidity_sessions: list[SessionWindowConfig] = Field(default_factory=list)
 
 
 class AlertsConfig(BaseModel):
@@ -133,7 +175,18 @@ class AlertsConfig(BaseModel):
 
 
 class BacktestConfig(BaseModel):
+    # A 1m bar that touches both stop and target: conservative/stop_first count the stop.
     ambiguous_bar_policy: Literal["conservative", "target_first", "stop_first"] = "conservative"
+    # 1m bars after the alert for price to trade at the entry; otherwise NO_TRIGGER.
+    entry_expiry_bars: int = Field(default=60, ge=1)
+    # Which target (1-3) closes the whole position.
+    exit_target: int = Field(default=1, ge=1, le=3)
+    # 1m bars a filled trade may stay open before it is closed at market (EXPIRED).
+    max_hold_bars: int = Field(default=390, ge=1)
+    # Round-trip commission + exchange fees per contract, in USD.
+    commission_per_contract_usd: float = Field(default=5.0, ge=0)
+    # Adverse ticks on market exits (stop and expiry). Limit entries/targets get none.
+    slippage_ticks: int = Field(default=1, ge=0)
 
 
 class SymbolConfig(BaseModel):
@@ -156,6 +209,7 @@ class StrategyConfig(BaseModel):
     fvg: FVGConfig = Field(default_factory=FVGConfig)
     ifvg: IFVGConfig = Field(default_factory=IFVGConfig)
     mss: MSSConfig = Field(default_factory=MSSConfig)
+    sequence: SequenceConfig = Field(default_factory=SequenceConfig)
     entry: EntryConfig = Field(default_factory=EntryConfig)
     risk: RiskConfig = Field(default_factory=RiskConfig)
     htf: HTFConfig = Field(default_factory=HTFConfig)
@@ -174,8 +228,11 @@ class StrategyConfig(BaseModel):
 
 def load_strategy_config(path: str | Path = "config/strategy.default.yaml") -> StrategyConfig:
     config_path = Path(path)
+    if not config_path.exists() and not config_path.is_absolute():
+        # CLI and API run from backend/, while config/ lives at the repo root.
+        config_path = Path(__file__).resolve().parents[3] / path
     if not config_path.exists():
-        return StrategyConfig()
+        raise FileNotFoundError(f"strategy config not found: {path}")
     raw = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
     if "atr" in raw and isinstance(raw["atr"], dict):
         raw["atr_period"] = raw["atr"].get("period", 14)

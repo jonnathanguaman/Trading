@@ -25,6 +25,12 @@ liquidity:
   equal_level_tolerance_ticks: 4
   equal_level_min_touches: 2
   equal_level_max_age_bars: 100
+  # Level types that can start a setup when swept; null = all (spec §10).
+  sweep_types: null
+  # Timeframes whose confirmed swings become SWING_HIGH / SWING_LOW liquidity.
+  swing_timeframes: ["1m", "5m", "15m"]
+  # final: one PMH/PML after the premarket closes (spec §12); running: every new extreme.
+  premarket_mode: final
 
 sweep:
   min_penetration_ticks: 1
@@ -57,13 +63,13 @@ mss:
   max_bars_after_sweep: 20
 
 entry:
-  mode: confirmation
+  mode: midpoint                   # confirmation = market at the confirming close; midpoint = then limit at IFVG midpoint
   require_ltf_confirmation: true
   ltf: 1m
   confirmation_timeout_bars: 10
 
 risk:
-  stop_mode: swing
+  stop_mode: last_swings           # swing | retest | zone | atr | last_swings (see targets.protective_stop)
   stop_buffer_ticks: 4
   minimum_rr: 2.0
 
@@ -95,6 +101,12 @@ sessions:
   secondary_alert_window:
     start: "13:30"
     end: "15:30"
+  # Trading day for previous-day levels: 18:00 = CME Globex session, 00:00 = calendar day.
+  trading_day_start: "18:00"
+  # Windows whose final high/low become SESSION_HIGH / SESSION_LOW liquidity.
+  liquidity_sessions:
+    - {start: "18:00", end: "23:59"}   # Asia
+    - {start: "02:00", end: "04:59"}   # London
 
 alerts:
   telegram_enabled: false
@@ -106,3 +118,17 @@ alerts:
 
 backtest:
   ambiguous_bar_policy: conservative
+  # Trade simulation for outcome tracking (spec §40, §43, §55, §56)
+  entry_expiry_bars: 60            # 1m bars for price to reach the entry, else NO_TRIGGER
+  exit_target: 1                   # target (1-3) that closes the whole position
+  max_hold_bars: 390               # 1m bars before an open trade is closed at market
+  commission_per_contract_usd: 5.0 # round trip, including exchange fees
+  slippage_ticks: 1                # on stop and expiry exits
+
+# Time-ordered chain sweep -> displacement -> MSS -> IFVG -> retest (spec §23, §28-30).
+# Windows in setup-timeframe (5m) bars; the MSS window is mss.max_bars_after_sweep.
+sequence:
+  enabled: true
+  require_sweep: true
+  require_mss: true
+  max_bars_sweep_to_ifvg: 20

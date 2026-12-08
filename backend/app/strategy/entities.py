@@ -55,6 +55,7 @@ class Outcome(StrEnum):
     WIN_TP3 = "WIN_TP3"
     LOSS = "LOSS"
     EXPIRED = "EXPIRED"
+    NO_TRIGGER = "NO_TRIGGER"
 
 
 @dataclass(frozen=True)
@@ -197,6 +198,23 @@ class Setup:
     outcome: Outcome = Outcome.OPEN
     mfe: float = 0.0
     mae: float = 0.0
+    # Trade simulation (outcome tracking): the setup only becomes a trade once price
+    # trades at the entry after the alert.
+    filled_at: datetime | None = None
+    exit_at: datetime | None = None
+    exit_price: float | None = None
+    realized_r: float | None = None
+    net_r: float | None = None
+    ambiguous: bool = False
+    bars_waiting: int = 0
+    bars_held: int = 0
+    # "limit": wait for price to trade at entry; "market": filled at the confirmation close.
+    entry_type: str = "limit"
+    # Outcome tracking starts with the first candle after this time (the confirmation
+    # candle itself closed at the entry, so its range happened before the trade).
+    track_after: datetime | None = None
+    # IFVG midpoint, kept when the entry is the confirmation close (spec §40).
+    zone_entry: float | None = None
 
 
 @dataclass(frozen=True)

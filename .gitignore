@@ -11,3 +11,7 @@ dist/
 build/
 *.db
 .DS_Store
+
+# Market data downloads
+data/*.csv
+data/*.dbn.zst
