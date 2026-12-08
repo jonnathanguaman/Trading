@@ -110,6 +110,21 @@ python -m app.cli backtest --path ../data/NQ_databento_1m_2026H1.csv --symbol NQ
 
 El archivo generado queda listo para subirlo desde el dashboard.
 
+### Ajuste de cambios de contrato (rolls)
+
+`NQ.v.0` cambia de contrato cada trimestre y el precio salta por el spread entre contratos (hasta ~300 pts),
+lo que crea barridos y FVG falsos. `adjust-rolls` mide cada salto con el contrato nuevo durante la hora previa
+al roll (cuesta centavos; pide confirmación) y escribe `<archivo>_adj.csv` con ajuste aditivo hacia atrás.
+Los saltos medidos se guardan en `../data/NQ_roll_gaps.csv` y se reutilizan sin volver a pagar
+(`--refresh` los mide de nuevo, por ejemplo tras descargar más datos).
+
+```bash
+python -m app.cli adjust-rolls --dbn ../data/NQ_1m_2015-2020.dbn.zst ../data/NQ_1m_2021-2026.dbn.zst --estimate-only
+python -m app.cli adjust-rolls --dbn ../data/NQ_1m_2015-2020.dbn.zst ../data/NQ_1m_2021-2026.dbn.zst
+```
+
+`backtest`, `replay` y `validate-data` usan por defecto `../data/NQ_1m_2021-2026_adj.csv` si no se pasa `--path`.
+
 ## API
 
 - `GET /api/v1/health`
