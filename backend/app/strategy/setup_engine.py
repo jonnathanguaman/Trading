@@ -34,7 +34,7 @@ from app.strategy.structure import detect_mss
 from app.strategy.swings import last_swings, newly_confirmed_swing
 from app.strategy.sequence import SequenceTracker
 from app.strategy.sweeps import ActiveLiquidityIndex
-from app.strategy.targets import build_risk_plan
+from app.strategy.targets import build_risk_plan, protective_stop, targets_for
 
 
 # Swings and displacements are only read from the end (last few of a kind), so a long
@@ -55,6 +55,10 @@ class PendingEntry:
     micro_swing_from: datetime
     bars: int = 0
     last_checked: datetime | None = None
+    # For stop_mode=retest: the IFVG and the extreme reached since the retest (high for
+    # SHORT, low for LONG), which sets the stop at confirmation.
+    ifvg: IFVG | None = None
+    retest_extreme: float | None = None
 
 
 @dataclass
@@ -162,8 +166,10 @@ class SetupEngine:
                 ),
                 None,
             )
+            if pending.retest_extreme is not None:
+                pending.retest_extreme = max(pending.retest_extreme, candle.high) if short else min(pending.retest_extreme, candle.low)
             if micro is not None and ((candle.close < micro.price) if short else (candle.close > micro.price)):
-                if self._confirm(setup, candle):
+                if self._confirm(setup, candle, pending):
                     state.setups.append(setup)
                     emitted.append(self._emit("setup_triggered", candle, f"setup:{setup.ifvg_id}:{setup.score}", setup.__dict__))
                 continue
@@ -174,22 +180,29 @@ class SetupEngine:
         state.pending_entries = still_waiting
         return emitted
 
-    def _confirm(self, setup: Setup, candle: Candle) -> bool:
+    def _confirm(self, setup: Setup, candle: Candle, pending: PendingEntry | None = None) -> bool:
         """Turn a pending setup into an alert at the confirmation candle's close."""
         setup.created_at = candle.timestamp
         setup.track_after = candle.timestamp
-        if self.config.entry.mode != "confirmation":
-            return True
-        risk = abs(setup.stop - candle.close)
-        if risk <= 0:
+        market = self.config.entry.mode == "confirmation"
+        entry = candle.close if market else setup.entry
+        stop = setup.stop
+        if self.config.risk.stop_mode == "retest" and pending is not None and pending.ifvg is not None:
+            stop = protective_stop(
+                setup.direction, pending.ifvg, entry, [], self.config.symbol(setup.symbol).tick_size,
+                self.config.risk, rejection_extreme=pending.retest_extreme,
+            )
+        short = setup.direction == Direction.SHORT
+        if (stop - entry if short else entry - stop) <= 0:
             return False
-        sign = -1 if setup.direction == Direction.SHORT else 1
-        setup.zone_entry = setup.entry
-        setup.entry = candle.close
-        setup.entry_type = "market"
-        setup.filled_at = candle.timestamp
-        setup.targets = [candle.close + sign * risk * multiple for multiple in (1, 2, 3)]
-        setup.rr = abs(setup.targets[1] - setup.entry) / risk
+        if market:
+            setup.zone_entry = setup.entry
+            setup.entry = entry
+            setup.entry_type = "market"
+            setup.filled_at = candle.timestamp
+        if market or stop != setup.stop:
+            setup.stop = stop
+            setup.targets, setup.rr = targets_for(setup.direction, entry, stop)
         return True
 
     def flush(self) -> list[StrategyEvent]:
@@ -271,10 +284,13 @@ class SetupEngine:
             for ifvg in state.active_ifvgs:
                 if update_ifvg(ifvg, candle, index, self.config.ifvg):
                     emitted.append(self._emit("ifvg_retested", candle, f"retest:{ifvg.id}:{ifvg.retest_count}", ifvg.__dict__))
-                    setup = self._build_setup(candle.symbol, ifvg, tick_size, index)
+                    setup = self._build_setup(candle.symbol, ifvg, tick_size, index, candle, atr)
                     if setup and self.config.entry.require_ltf_confirmation:
                         lookback = timedelta(minutes=self.config.entry.micro_swing_lookback_bars)
-                        state.pending_entries.append(PendingEntry(setup, micro_swing_from=candle.timestamp - lookback))
+                        extreme = candle.high if setup.direction == Direction.SHORT else candle.low
+                        state.pending_entries.append(
+                            PendingEntry(setup, micro_swing_from=candle.timestamp - lookback, ifvg=ifvg, retest_extreme=extreme)
+                        )
                         emitted.append(self._emit("setup_ready", candle, f"ready:{setup.ifvg_id}:{setup.score}", {"setup_id": str(setup.id)}))
                     elif setup:
                         state.setups.append(setup)
@@ -352,7 +368,15 @@ class SetupEngine:
             )
         return state.sequence
 
-    def _build_setup(self, symbol: str, ifvg: IFVG, tick_size: Decimal, retest_index: int) -> Setup | None:
+    def _build_setup(
+        self,
+        symbol: str,
+        ifvg: IFVG,
+        tick_size: Decimal,
+        retest_index: int,
+        retest_candle: Candle | None = None,
+        atr: float | None = None,
+    ) -> Setup | None:
         state = self.states[symbol]
         direction = Direction.SHORT if ifvg.direction == Direction.BEARISH else Direction.LONG
         setup_tf = self.config.timeframes.setup
@@ -363,7 +387,6 @@ class SetupEngine:
                 return None
             if direction == Direction.LONG and htf_bias == "BEARISH":
                 return None
-        entry, stop, targets, rr = build_risk_plan(direction, ifvg, state.swings[setup_tf], tick_size, self.config.risk)
         liquidity_type = None
         if self.config.sequence.enabled:
             match = self._sequence(state).match(ifvg.id, ifvg.direction, ifvg.origin_bar_index, retest_index)
@@ -382,6 +405,13 @@ class SetupEngine:
             if recent_sweep:
                 level = state.swept_liquidity.get(recent_sweep.liquidity_level_id)
                 liquidity_type = level.type if level else None
+        if self.config.risk.stop_mode == "retest" and retest_candle is not None:
+            rejection_extreme = retest_candle.high if direction == Direction.SHORT else retest_candle.low
+        else:
+            rejection_extreme = recent_sweep.sweep_price if recent_sweep else None
+        entry, stop, targets, rr = build_risk_plan(
+            direction, ifvg, state.swings[setup_tf], tick_size, self.config.risk, rejection_extreme, atr
+        )
         score, reasons = score_setup(direction, ifvg, recent_sweep, recent_mss, has_displacement, htf_bias, rr, self.config)
         if score < self.config.scoring.alert_threshold:
             return None

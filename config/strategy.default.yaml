@@ -69,7 +69,7 @@ entry:
   confirmation_timeout_bars: 10
 
 risk:
-  stop_mode: swing
+  stop_mode: last_swings           # swing | retest | zone | atr | last_swings (see targets.protective_stop)
   stop_buffer_ticks: 4
   minimum_rr: 2.0
 

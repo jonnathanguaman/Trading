@@ -92,3 +92,23 @@ def test_market_entry_pays_entry_slippage():
     config = BacktestConfig(commission_per_contract_usd=0, slippage_ticks=1)
     update_outcome(setup, m1(6, 98, 83, 84), config, point_value=20.0, tick_size=0.25)
     assert setup.net_r == pytest.approx(1.0 - 0.25 / 13)
+
+
+def test_retest_stop_is_set_at_confirmation_from_the_retest_high():
+    from app.strategy.entities import IFVG
+
+    config = StrategyConfig()
+    config = config.model_copy(update={
+        "entry": config.entry.model_copy(update={"mode": "midpoint"}),
+        "risk": config.risk.model_copy(update={"stop_mode": "retest", "stop_buffer_ticks": 4}),
+    })
+    engine = SetupEngine(config)
+    state = engine.states["NQ"]
+    state.swings["1m"].append(SwingPoint("NQ", "1m", T0 + timedelta(minutes=1), 98.0, 0, "LOW"))
+    setup = short_setup()  # entry 100 (IFVG midpoint), initial stop 110
+    ifvg = IFVG(uuid4(), "NQ", "5m", Direction.BEARISH, 95.0, 105.0, 100.0, T0, T0, 0)
+    state.pending_entries.append(PendingEntry(setup, micro_swing_from=T0 - timedelta(minutes=10), ifvg=ifvg, retest_extreme=104.0))
+    engine._check_pending_entries(state, m1(5, 106, 96, 97))  # new high 106, closes below 98
+    assert setup.entry == 100.0 and setup.entry_type == "limit"
+    assert setup.stop == 107.0  # max(IFVG top 105, retest high 106) + 1 point buffer
+    assert setup.targets == [93.0, 86.0, 79.0]

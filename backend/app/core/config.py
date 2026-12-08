@@ -121,8 +121,13 @@ class EntryConfig(BaseModel):
 
 
 class RiskConfig(BaseModel):
-    stop_mode: Literal["swing", "zone"] = "swing"
+    # See app.strategy.targets.protective_stop (spec §41). last_swings is the pre-§41
+    # behaviour (last three setup-timeframe swings).
+    stop_mode: Literal["swing", "retest", "zone", "atr", "last_swings"] = "swing"
     stop_buffer_ticks: int = 4
+    stop_atr_multiple: float = Field(default=1.5, gt=0)
+    # Minimum entry-to-stop distance; closer stops are widened to it.
+    min_stop_ticks: int = Field(default=0, ge=0)
     minimum_rr: float = 2.0
 
 
