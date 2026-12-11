@@ -1,6 +1,6 @@
 import pandas as pd
 
-from app.market_data.rolls import Roll, back_adjust, find_rolls, measure_gaps
+from app.market_data.rolls import Roll, back_adjust, find_rolls, measure_gaps, merge_rolls, unmeasured
 
 
 def _front(rows):
@@ -40,3 +40,12 @@ def test_back_adjust_adds_later_gaps(tmp_path):
     assert out.close.tolist() == [13.5, 8.5, 10.5]
     assert out.high.tolist() == [14.0, 9.0, 11.0]
     assert out.volume.tolist() == [1, 1, 1]
+
+
+def test_only_unmeasured_rolls_are_fetched_and_merge_keeps_order():
+    a = Roll(pd.Timestamp("2015-03-16", tz="UTC"), 1, 2, gap=-6.5)
+    b = Roll(pd.Timestamp("2012-03-12", tz="UTC"), 0, 1)
+    found = [b, Roll(a.at, 1, 2)]
+    assert unmeasured(found, [a]) == [b]
+    merged = merge_rolls([a], [Roll(b.at, 0, 1, gap=3.0)])
+    assert [r.at for r in merged] == [b.at, a.at] and merged[1].gap == -6.5

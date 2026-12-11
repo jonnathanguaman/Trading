@@ -110,6 +110,8 @@ python -m app.cli backtest --path ../data/NQ_databento_1m_2026H1.csv --symbol NQ
 
 El archivo generado queda listo para subirlo desde el dashboard.
 
+Los resultados de la investigación (12 años de NQ, variantes probadas y validaciones fuera de muestra) están en [docs/RESULTADOS_BACKTEST.md](docs/RESULTADOS_BACKTEST.md), y las estrategias publicadas (ORB, momentum, noise area, RSI(2)) con su preregistro y validación 2010–2014 en [docs/PREREGISTRO_ESTRATEGIAS_PUBLICADAS.md](docs/PREREGISTRO_ESTRATEGIAS_PUBLICADAS.md); los scripts para reproducirlos, en `backend/scripts/research/`.
+
 ### Ajuste de cambios de contrato (rolls)
 
 `NQ.v.0` cambia de contrato cada trimestre y el precio salta por el spread entre contratos (hasta ~300 pts),

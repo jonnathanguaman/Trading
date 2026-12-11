@@ -15,3 +15,5 @@ build/
 # Market data downloads
 data/*.csv
 data/*.dbn.zst
+# Per-trade research exports (regenerable with backend/scripts/research)
+data/results/
