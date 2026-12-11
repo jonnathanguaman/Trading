@@ -94,14 +94,13 @@ async def adjust_rolls(args: argparse.Namespace) -> None:
     from app.market_data import rolls as r
 
     gaps_path = Path(args.gaps)
-    if gaps_path.is_file() and not args.refresh:
-        measured = r.load_rolls(gaps_path)
-        print(f"using {len(measured)} measured rolls from {gaps_path}")
-    else:
-        front = r.front_contract(args.dbn)
-        found = r.find_rolls(front)
-        cost = r.estimate_cost(found, args.window_minutes)
-        print(f"{len(found)} rolls; new-contract windows of {args.window_minutes} min cost ${cost:.4f} USD")
+    known = [] if args.refresh or not gaps_path.is_file() else r.load_rolls(gaps_path)
+    front = r.front_contract(args.dbn)
+    missing = r.unmeasured(r.find_rolls(front), known)
+    print(f"{len(known)} rolls already measured in {gaps_path}; {len(missing)} new in these files")
+    if missing:
+        cost = r.estimate_cost(missing, args.window_minutes)
+        print(f"new-contract windows of {args.window_minutes} min for {len(missing)} rolls cost ${cost:.4f} USD")
         if args.estimate_only:
             return
         if not args.yes:
@@ -109,9 +108,12 @@ async def adjust_rolls(args: argparse.Namespace) -> None:
             if answer not in {"y", "yes", "s", "si"}:
                 print("cancelled")
                 return
-        nxt = r.fetch_next_contract(found, args.window_minutes)
-        measured = r.measure_gaps(front, nxt, found, args.window_minutes)
-        r.save_rolls(measured, gaps_path)
+        nxt = r.fetch_next_contract(missing, args.window_minutes)
+        known = r.merge_rolls(known, r.measure_gaps(front, nxt, missing, args.window_minutes))
+        r.save_rolls(known, gaps_path)
+    elif args.estimate_only:
+        return
+    measured = known
     for roll in measured:
         print(f"  {roll.at:%Y-%m-%d %H:%M} {roll.old_id}->{roll.new_id} gap {roll.gap:+.2f} ({roll.method}, n={roll.samples})")
     for dbn in args.dbn:
@@ -144,7 +146,7 @@ def main() -> None:
     a.add_argument("--dbn", nargs="+", required=True, help="Raw .dbn.zst files; each has a .csv beside it")
     a.add_argument("--gaps", default="../data/NQ_roll_gaps.csv", help="Measured gaps (reused if present)")
     a.add_argument("--window-minutes", type=int, default=60)
-    a.add_argument("--refresh", action="store_true", help="Measure the gaps again even if --gaps exists")
+    a.add_argument("--refresh", action="store_true", help="Measure every roll again, not only those missing from --gaps")
     a.add_argument("--estimate-only", action="store_true")
     a.add_argument("--yes", action="store_true")
     args = parser.parse_args()

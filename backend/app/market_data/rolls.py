@@ -98,6 +98,18 @@ def measure_gaps(front: pd.DataFrame, nxt: pd.DataFrame, rolls: list[Roll], minu
     return out
 
 
+def unmeasured(found: list[Roll], known: list[Roll]) -> list[Roll]:
+    """Rolls in `found` that have no measured gap in `known`."""
+    seen = {r.at for r in known}
+    return [r for r in found if r.at not in seen]
+
+
+def merge_rolls(known: list[Roll], new: list[Roll]) -> list[Roll]:
+    by_time = {r.at: r for r in known}
+    by_time.update({r.at: r for r in new})
+    return [by_time[t] for t in sorted(by_time)]
+
+
 def save_rolls(rolls: list[Roll], path: str | Path) -> None:
     with open(path, "w", newline="") as f:
         w = csv.writer(f)
