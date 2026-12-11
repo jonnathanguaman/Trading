@@ -127,14 +127,20 @@ def load_rolls(path: str | Path) -> list[Roll]:
     ]
 
 
-def back_adjust(csv_in: str | Path, csv_out: str | Path, rolls: list[Roll]) -> int:
-    """Write csv_in with every bar shifted by the sum of the gaps of all later rolls."""
-    df = pd.read_csv(csv_in)
-    ts = pd.to_datetime(df.timestamp, utc=True)
-    offset = pd.Series(0.0, index=df.index)
+def adjust_frame(df: pd.DataFrame, rolls: list[Roll]) -> tuple[pd.DataFrame, int]:
+    """Copy of a timestamp/OHLCV frame with every bar shifted by the sum of the gaps of all later rolls."""
+    out = df.copy()
+    ts = pd.to_datetime(out.timestamp, utc=True)
+    offset = pd.Series(0.0, index=out.index)
     for roll in rolls:
         offset[ts < roll.at] += roll.gap
     for col in ("open", "high", "low", "close"):
-        df[col] = df[col] + offset
-    df.to_csv(csv_out, index=False)
-    return int((offset != 0).sum())
+        out[col] = out[col] + offset
+    return out, int((offset != 0).sum())
+
+
+def back_adjust(csv_in: str | Path, csv_out: str | Path, rolls: list[Roll]) -> int:
+    """Write csv_in with every bar shifted by the sum of the gaps of all later rolls."""
+    out, shifted = adjust_frame(pd.read_csv(csv_in), rolls)
+    out.to_csv(csv_out, index=False)
+    return shifted

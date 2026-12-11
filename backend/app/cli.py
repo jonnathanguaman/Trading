@@ -123,6 +123,42 @@ async def adjust_rolls(args: argparse.Namespace) -> None:
         print(f"wrote {dst} ({shifted:,} bars shifted)")
 
 
+async def forward_test(args: argparse.Namespace) -> None:
+    import sys
+
+    from app.backtest import forward_test as fw
+
+    sys.stdout.reconfigure(encoding="utf-8")  # the summary is Spanish; log files and Task Scheduler need UTF-8
+    def approve(what: str, cost: float) -> bool:
+        print(f"{what}: estimated cost ${cost:.4f} USD")
+        if cost > args.max_cost:
+            print(f"refused: above --max-cost ${args.max_cost:.2f}")
+            return False
+        if args.estimate_only:
+            return False
+        if args.yes:
+            return True
+        return input("Download and pay this amount? [y/N] ").strip().lower() in {"y", "yes", "s", "si"}
+
+    plan = fw.plan_download()
+    if plan is None:
+        print("no new data available yet")
+    elif approve(f"{plan.bars:,} new bars {plan.start:%Y-%m-%d %H:%M} -> {plan.end:%Y-%m-%d %H:%M} UTC", plan.cost_usd):
+        print(f"saved {fw.download(plan)}")
+    elif args.estimate_only:
+        return
+    known, missing, front = fw.new_rolls()
+    if missing:
+        from app.market_data.rolls import estimate_cost
+
+        if approve(f"{len(missing)} new contract roll(s) to measure", estimate_cost(missing)):
+            known = fw.measure_rolls(known, missing, front)
+        else:
+            print("new roll not measured: results after it are not roll-adjusted, not evaluating")
+            return
+    print(fw.summary(fw.evaluate(known)))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser("NASDAQ IFVG Alerts V3")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -149,6 +185,10 @@ def main() -> None:
     a.add_argument("--refresh", action="store_true", help="Measure every roll again, not only those missing from --gaps")
     a.add_argument("--estimate-only", action="store_true")
     a.add_argument("--yes", action="store_true")
+    f = sub.add_parser("forward-test", help="Download the newest sessions and run the frozen noise-area strategy")
+    f.add_argument("--estimate-only", action="store_true", help="Print what the next download costs and exit")
+    f.add_argument("--yes", action="store_true", help="Pay without asking (still capped by --max-cost)")
+    f.add_argument("--max-cost", type=float, default=0.25, help="Refuse any single download above this, USD")
     args = parser.parse_args()
     handlers = {
         "import-data": import_data,
@@ -157,6 +197,7 @@ def main() -> None:
         "validate-data": validate_data,
         "download-databento": download_databento,
         "adjust-rolls": adjust_rolls,
+        "forward-test": forward_test,
     }
     asyncio.run(handlers[args.command](args))
 

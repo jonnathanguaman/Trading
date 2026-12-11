@@ -186,3 +186,25 @@ es el peso del costo fijo, porque el rango diario de NQ en puntos se multiplicó
 
 Si esto se mantiene, la rentabilidad neta depende de que la volatilidad en puntos siga alta frente al costo.
 Con el NQ actual (rango ~270 pts), incluso 2 pts de costo son menos del 1 % del rango.
+
+## Forward test de S3, etapa 1 (preregistrado el 10 de diciembre de 2026, antes de descargar sesiones nuevas)
+
+- **Qué se prueba:** S3 sin ningún cambio, con el código de `backend/app/strategy/noise_area.py`. Es el mismo
+  código de la prueba 2015–2026 y de la validación 2010–2014; las dos corridas se reprodujeron idénticas tras
+  moverlo.
+- **Periodo:** todas las sesiones RTH completas desde el 2026-12-01, que es el primer día posterior a los datos
+  usados.
+- **Datos:** `NQ.v.0` 1m de Databento histórico, bajado después de cada sesión con
+  `python -m app.cli forward-test` y ajustado por rolls con el mismo método.
+  - Una sesión cuenta solo cuando hay datos hasta su cierre de las 16:00 NY.
+  - Resultados en `data/forward/` (`trades.csv`, `daily.csv`) y gasto en `data/forward/spend.csv`.
+- **Costos:** base 0.75 pts y estrés 2.0 pts por trade de ida y vuelta, como antes.
+- **Revisión a los 60 trades** (unos 3 meses):
+  - Se pasa a la etapa 2 (paper trading en un bróker con ejecución real, por ejemplo IBKR) solo si el resultado
+    neto acumulado con costos base es > 0.
+  - Con 60 trades el error estándar de la media es de unos 14 pts, frente a los +8.2 pts esperados. La revisión
+    no puede confirmar la ventaja: solo detecta un fallo grave o un problema de implementación.
+- **Regla de corte:** si la caída desde el máximo del acumulado (costos base) supera 2,034 pts, que es la peor
+  caída del backtest 2015–2026, se detiene el test.
+- **Sin cambios durante el test:** cualquier cambio de reglas, parámetros o costos reinicia el conteo desde
+  cero, con un preregistro nuevo.

@@ -127,6 +127,20 @@ python -m app.cli adjust-rolls --dbn ../data/NQ_1m_2015-2020.dbn.zst ../data/NQ_
 
 `backtest`, `replay` y `validate-data` usan por defecto `../data/NQ_1m_2021-2026_adj.csv` si no se pasa `--path`.
 
+### Forward test de la estrategia noise area
+
+`forward-test` baja las sesiones nuevas de NQ (centavos por día, con tope `--max-cost`), mide los rolls
+nuevos y corre la estrategia noise area congelada sobre cada sesión completa desde el 2026-12-01.
+Resultados en `data/forward/`; reglas, revisión y corte en
+[docs/PREREGISTRO_ESTRATEGIAS_PUBLICADAS.md](docs/PREREGISTRO_ESTRATEGIAS_PUBLICADAS.md).
+
+```bash
+python -m app.cli forward-test --estimate-only   # cuánto cuesta la próxima descarga
+python -m app.cli forward-test                   # descarga (pide confirmación) y evalúa
+```
+
+`backend/scripts/forward_test_daily.cmd` lo corre sin preguntar para el Programador de tareas de Windows.
+
 ## API
 
 - `GET /api/v1/health`
