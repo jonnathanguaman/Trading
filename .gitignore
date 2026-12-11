@@ -17,3 +17,5 @@ data/*.csv
 data/*.dbn.zst
 # Per-trade research exports (regenerable with backend/scripts/research)
 data/results/
+# Forward-test downloads and results
+data/forward/
